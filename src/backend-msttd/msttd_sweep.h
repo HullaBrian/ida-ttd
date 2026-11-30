@@ -62,6 +62,15 @@ namespace idattd
             m_cursor->SetGapEventCallback(f);
             m_gapCb = true;
         }
+        // Reports only changes made outside execution (a syscall's results,
+        // and the recorded results of cpuid and the like), and only from
+        // segments the replay visits: it has no event to filter on, so it
+        // needs ReplayAllSegmentsWithoutFiltering or another event there.
+        template <typename F> void on_register_changed(F &f)
+        {
+            m_cursor->SetRegisterChangedCallback(f);
+            m_regCb = true;
+        }
 
         bool sweep(TTD::Replay::Position first, TTD::Replay::Position last, ProgressSink *progress)
         {
@@ -80,6 +89,7 @@ namespace idattd
         bool m_watchCb   = false;
         bool m_callRetCb = false;
         bool m_gapCb     = false;
+        bool m_regCb     = false;
         bool m_events    = false;   // the mask was set, and is put back
         bool m_armed     = true;
     };

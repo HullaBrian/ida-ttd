@@ -46,6 +46,12 @@ namespace idattd
         // saw it (see collect_kernel_calls).
         uint64_t  result    = 0;
         bool      returned  = false;
+        // x64, with chains: rax as the register-changed callback reported it
+        // where the kernel came back (reg_seen), and whether 'result' was
+        // taken from it (via_reg) rather than from a return the census saw.
+        uint64_t  reg_value = 0;
+        bool      reg_seen  = false;
+        bool      via_reg   = false;
     };
 
     // Syscall number -> Nt* name, from the stubs of every ntdll in the
@@ -87,6 +93,10 @@ namespace idattd
                            uint64_t target)> on_call_ret;
         // Told of each syscall as the census reads it, on the replay thread.
         std::function<void(const KernelCall &, TTD::Replay::IThreadView const *)> on_syscall;
+        // With chains, x64: told when a syscall's result is taken from the
+        // register-changed callback (KernelCall::via_reg), on the replay
+        // thread, before any later call or return on its thread.
+        std::function<void(const KernelCall &)> on_result;
     };
 
     // Every syscall in the recording, in position order: one replay.

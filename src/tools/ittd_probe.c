@@ -974,6 +974,32 @@ int main(int argc, char **argv)
             check(at_start > 0, "  the map at the start is there");
         check(ordered, "  entries are in position order");
         check(files_ok, "  every file index names a file");
+        /* ttd-traces\inlinesys (inlinesys.c): NtAllocateVirtualMemory four
+           ways, each with a size of its own. The last two make the syscall
+           inline in a function that returns something other than the status,
+           so the status has to come from where the kernel returned, not from
+           the function's return. */
+        if ( _stricmp(info.main_module, "inlinesys.exe") == 0 )
+        {
+            static const struct { uint64_t size; uint32_t prot; int present; const char *what; } expect[] = {
+                { 0x11000, 0x04,    1, "VirtualAlloc, RW" },
+                { 0x12000, 0x02,    1, "the program's own syscall stub, R" },
+                { 0x13000, 0x40,    1, "an inline syscall that succeeded in a function returning 0xDEADBEEF, RWX" },
+                { 0x14000, 0x12345, 0, "an inline syscall that failed in a function returning 0" },
+            };
+            size_t w;
+            for ( w = 0; w < sizeof(expect) / sizeof(expect[0]); w++ )
+            {
+                int found = 0;
+                char what[160];
+                for ( k = 0; k < n; k++ )
+                    if ( mc[k].kind == ITTD_MAP_ALLOC && mc[k].size == expect[w].size && mc[k].protect == expect[w].prot )
+                        found = 1;
+                snprintf(what, sizeof(what), "  inlinesys: %s %s", expect[w].what,
+                         expect[w].present ? "is in the map" : "is not in the map");
+                check(found == expect[w].present, what);
+            }
+        }
         free(mc);
         free(names);
     }

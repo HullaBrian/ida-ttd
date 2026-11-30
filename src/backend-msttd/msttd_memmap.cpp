@@ -328,6 +328,7 @@ namespace idattd
                 opts->args_wanted = [this](uint32_t n) { return desc_of(n) != nullptr; };
                 opts->chains      = true;
                 opts->on_syscall  = [this](const KernelCall &k, IThreadView const *t) noexcept { on_syscall(k, t); };
+                opts->on_result   = [this](const KernelCall &k) noexcept { on_result(k); };
                 opts->on_call_ret = [this](IThreadView const *t, uint32_t utid, bool is_return, uint64_t target) noexcept
                 {
                     on_call_ret(t, utid, is_return, target);
@@ -445,6 +446,23 @@ namespace idattd
                 }
             }
 
+            // The census took a result where the kernel came back (a syscall
+            // made outside a stub): kept with the call still out, for settle.
+            void on_result(const KernelCall &k) noexcept
+            {
+                auto it = m_outNow.find(k.utid);
+                if ( it == m_outNow.end() )
+                    return;
+                for ( size_t i = it->second.size(); i-- > 0; )
+                    if ( it->second[i].pos == k.pos )
+                    {
+                        it->second[i].result   = k.result;
+                        it->second[i].returned = k.returned;
+                        it->second[i].via_reg  = k.via_reg;
+                        return;
+                    }
+            }
+
             void settle(const KernelCall &k, IThreadView const *t) noexcept
             {
                 try
@@ -453,8 +471,14 @@ namespace idattd
                     if ( d == nullptr )
                         return;
                     // NTSTATUS: anything negative failed, and a failed call
-                    // changed nothing.
-                    if ( (int32_t)(uint32_t)t->GetBasicReturnValue() < 0 )
+                    // changed nothing. A syscall made outside a stub is
+                    // settled at the return of the function it is in, whose
+                    // rax is that function's own return value: its status is
+                    // the one the census took where the kernel came back.
+                    // Without one (a syscall; ret of the program's own, where
+                    // the function's return is the kernel's), rax here.
+                    const uint64_t status = k.via_reg ? k.result : (uint64_t)t->GetBasicReturnValue();
+                    if ( (int32_t)(uint32_t)status < 0 )
                         return;
                     if ( m_st.recs.size() >= kMaxRecs )
                     {

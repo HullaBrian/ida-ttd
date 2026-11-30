@@ -799,6 +799,13 @@ namespace idattd
     // execute watchpoint over all of user space, which calls back before
     // every instruction with the thread's registers. A window with no change
     // is followed by one four times longer further back, up to 'max_back'.
+    // Not SetRegisterChangedCallback: it reports only changes made outside
+    // execution (a syscall's results, and the recorded results of cpuid,
+    // rdtsc, xgetbv and AVX-512 instructions the replay cannot reproduce),
+    // never an ordinary mov or pop, and it has no EventMask bit, so a replay
+    // with filtering skips it entirely (measured 2026-11-29 on both MS test
+    // recordings: 123 callbacks against 38,723 changes in 50,000 steps).
+    // The context comparison here catches those changes as well.
     bool MsTtdBackend::query_register_change(Position at, uint32_t tid, uint32_t reg, uint64_t max_back,
                                              Position *where, bool *found, ProgressSink *progress)
     {

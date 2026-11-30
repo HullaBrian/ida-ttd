@@ -21,6 +21,12 @@ namespace idattd
     // many the listing and the map are cut short (and say so).
     static const size_t kMaxKernelCalls = 1000000;
 
+    // rax in SetRegisterChangedCallback's numbering, which the SDK does not
+    // document: measured by matching values on SDK 0.9.5 (6 rax, 7 rcx,
+    // 8 rdx, ... 17 r11, 44 xmm0). The census checks it on every recording
+    // against the results it sees at stubs' returns.
+    static const uint8_t kRegIdRax = 6;
+
     // One frame of the per-thread shadow call stack, which gives a syscall
     // the chain of calls that led to it.
     struct ShadowFrame
@@ -297,10 +303,29 @@ namespace idattd
         // In a stub that instruction is the stub's ret, so the callback
         // fires on it before it runs, with the result still in rax: what an
         // execute watchpoint there reads, without a replay of its own.
+        //
+        // x64 also takes each result from the register-changed callback,
+        // which reports what the kernel changed at the position where it
+        // came back: that is the only way to the result of a syscall made
+        // outside a stub, where no ret follows it (the return pass would
+        // otherwise replay the recording again for those, and the memory
+        // map would read the enclosing function's return value as the
+        // status). The callback reports registers by an undocumented id;
+        // rax is kRegIdRax, measured. A syscall's callbacks all come at one
+        // position, the first of a new sequence, so they are gathered there
+        // ('reg_*', for the thread's latest syscall) and taken once the
+        // thread is seen past it. Results the census also saw at a stub's
+        // ret check the callback's: it is used once one agrees and while
+        // none disagrees.
         struct ThreadShadow
         {
             std::vector<ShadowFrame> frames;
             size_t                   pending = SIZE_MAX;
+            size_t                   reg_idx = SIZE_MAX;    // the syscall whose return is awaited
+            TtdPosition              reg_pos;
+            uint64_t                 reg_value = 0;
+            bool                     reg_have  = false;     // a callback came, at reg_pos
+            bool                     reg_rax   = false;     // ... and rax was among them
         };
         std::map<uint32_t, ThreadShadow> shadow;
         uint32_t      lastTid    = 0xFFFFFFFF;
@@ -313,6 +338,77 @@ namespace idattd
                 lastTid    = tid;
             }
             return lastShadow;
+        };
+
+        const bool by_reg = chains && is64;
+        size_t reg_agree = 0, reg_disagree = 0;
+        // The thread's awaited return, once the thread is past it.
+        auto take_reg = [&](ThreadShadow *ts) noexcept
+        {
+            if ( ts->reg_idx == SIZE_MAX )
+                return;
+            KernelCall &k = calls[ts->reg_idx];
+            if ( ts->reg_have )
+            {
+                // No rax among the changes: rax kept the number.
+                k.reg_value = ts->reg_rax ? ts->reg_value : k.gp[ITTD_REG_RAX];
+                k.reg_seen  = true;
+                if ( k.returned )
+                    (k.result == k.reg_value ? reg_agree : reg_disagree)++;
+                else if ( reg_agree != 0 && reg_disagree == 0 )
+                {
+                    k.result   = k.reg_value;
+                    k.returned = true;
+                    k.via_reg  = true;
+                    if ( opts.on_result )
+                        opts.on_result(k);
+                }
+            }
+            ts->reg_idx  = SIZE_MAX;
+            ts->reg_have = false;
+            ts->reg_rax  = false;
+        };
+
+        auto on_reg = [&](uint8_t id, void const *, void const *pnew, size_t size, IThreadView const *t) noexcept
+        {
+            try
+            {
+                ThreadShadow *ts = shadow_for((uint32_t)t->GetThreadInfo().UniqueId);
+                if ( ts->reg_idx == SIZE_MAX )
+                    return;
+                const TtdPosition p = t->GetPosition();
+                if ( !ts->reg_have )
+                {
+                    if ( !(calls[ts->reg_idx].pos < p) )
+                        return;
+                    // The kernel's return starts a sequence. Anything else is
+                    // a recorded instruction result (cpuid, rdtsc) after a
+                    // return that changed nothing: give up on this one.
+                    if ( (uint64_t)p.Steps != 0 )
+                    {
+                        ts->reg_idx = SIZE_MAX;
+                        return;
+                    }
+                    ts->reg_have = true;
+                    ts->reg_pos  = p;
+                }
+                else if ( p != ts->reg_pos )
+                {
+                    take_reg(ts);
+                    return;
+                }
+                if ( id == kRegIdRax && size == 8 )
+                {
+                    ts->reg_rax   = true;
+                    ts->reg_value = 0;              // a null pnew: all zero
+                    if ( pnew != nullptr )
+                        memcpy(&ts->reg_value, pnew, 8);
+                }
+            }
+            catch ( ... )
+            {
+                truncated = true;
+            }
         };
 
         auto on_call_ret = [&](GuestAddress instr, GuestAddress fall_through, IThreadView const *t) noexcept
@@ -333,6 +429,13 @@ namespace idattd
                         ts->pending = SIZE_MAX;
                     }
                 }
+                // Past the awaited return: after a stub's ret has given the
+                // result to check the register callback's against (this
+                // callback reports the ret at a later position than the
+                // register callback reports the return), and before the
+                // memory map's hooks below settle anything with it.
+                if ( ts->reg_have && ts->reg_pos < t->GetPosition() )
+                    take_reg(ts);
                 if ( (uint64_t)fall_through != 0 )
                 {
                     // A call. Whichever instruction the position sits on, the
@@ -441,11 +544,17 @@ namespace idattd
                         }
                     }
                 }
+                // The thread's previous syscall's return is behind it.
+                ThreadShadow *ts = by_reg ? shadow_for(k.utid) : nullptr;
+                if ( ts != nullptr )
+                    take_reg(ts);
                 calls.push_back(k);
                 // A call still pending never came back (the thread ended in
                 // it): this one is the thread's now.
                 if ( chains )
                     shadow_for(k.utid)->pending = k.ret_pc != 0 ? calls.size() - 1 : SIZE_MAX;
+                if ( ts != nullptr )
+                    ts->reg_idx = calls.size() - 1;
                 if ( opts.on_syscall )
                     opts.on_syscall(calls.back(), t);
             }
@@ -466,10 +575,52 @@ namespace idattd
             arm.on_gap(on_gap, GapKindMask::All, GapEventMask::KernelCall);
             if ( chains )
                 arm.on_call_return(on_call_ret);
+            if ( by_reg )
+                arm.on_register_changed(on_reg);
             complete = arm.sweep(TtdPosition::Min, TtdPosition::Max, progress);
         }
         census.reset();
+        // The returns still gathering when the recording ended.
+        for ( auto &[utid, ts] : shadow )
+            take_reg(&ts);
         shadow.clear();
+        if ( by_reg )
+        {
+            size_t taken = 0;
+            if ( reg_disagree != 0 )
+            {
+                // The callback is not what it was measured to be on this
+                // engine: back to the return pass for every result it gave.
+                // The memory map has settled with those it was given before
+                // the disagreement (never seen on the measured recordings).
+                for ( KernelCall &k : calls )
+                    if ( k.via_reg )
+                    {
+                        k.result   = 0;
+                        k.returned = false;
+                        k.via_reg  = false;
+                    }
+                msttd_log("[ida-ttd] syscalls: the register-changed callback disagreed with %d of %d "
+                          "results seen at a stub's return, so it was not used.\n",
+                          (int)reg_disagree, (int)(reg_agree + reg_disagree));
+            }
+            else if ( reg_agree != 0 )
+            {
+                // Those it reported before the first check agreed.
+                for ( KernelCall &k : calls )
+                {
+                    if ( !k.returned && k.reg_seen )
+                    {
+                        k.result   = k.reg_value;
+                        k.returned = true;
+                        k.via_reg  = true;
+                    }
+                    taken += k.via_reg ? 1 : 0;
+                }
+            }
+            msttd_log("[ida-ttd] syscalls: %d result(s) from the register-changed callback, "
+                      "%d checked against a stub's return.\n", (int)taken, (int)reg_agree);
+        }
 
         std::stable_sort(calls.begin(), calls.end(),
                          [](const KernelCall &a, const KernelCall &b) { return a.pos < b.pos; });
@@ -709,7 +860,8 @@ namespace idattd
         // see come back never did. Code making its own syscalls may come
         // back to anything, and on x86 the return into the stub has not been
         // measured against the watchpoints, so those are left to the return
-        // pass, which watches the instruction itself.
+        // pass, which watches the instruction itself -- on x64 only those
+        // the register-changed callback did not settle (collect_kernel_calls).
         const bool settled = opts.chains && m_info.is64;
         bool to_watch = false;
         c->calls.reserve(calls.size());

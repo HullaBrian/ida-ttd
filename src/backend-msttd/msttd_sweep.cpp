@@ -132,6 +132,8 @@ namespace idattd
             m_cursor->SetCallReturnCallback(nullptr, 0);
         if ( m_gapCb )
             m_cursor->SetGapEventCallback(nullptr, 0);
+        if ( m_regCb )
+            m_cursor->SetRegisterChangedCallback(nullptr, 0);
         for ( const MemoryWatchpointData &wp : m_watched )
             m_cursor->RemoveMemoryWatchpoint(wp);
         m_watched.clear();
