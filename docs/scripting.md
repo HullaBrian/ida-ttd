@@ -131,7 +131,7 @@ plugin said about the whole of it:
 
 ```python
 st = s.strings()
-st.total, len(st), st.complete      # e.g. (122137, 100000, False): limit cut it
+st.total, len(st), st.complete      # e.g. (122600, 100000, False): limit cut it
 ```
 
 Every method that takes a `limit` returns one, `Recording`'s included.
