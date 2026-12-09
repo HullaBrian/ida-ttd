@@ -25,7 +25,9 @@ JSON. call() sends a command and returns the answer as a dict; the classes
 turn answers into Python values (addresses and numbers as ints, bytes as
 bytes). Positions stay strings in the recording's own syntax
 ("Sequence:Steps" for Microsoft TTD, a step count for Sogen) and are passed
-back unchanged. A failure raises TtdError with the plugin's reason.
+back unchanged. A listing is a Rows, a list that also has the query's
+'total' and whether it is 'complete' ('limit' cuts it short silently
+otherwise). A failure raises TtdError with the plugin's reason.
 call("help") lists every command; docs/scripting.md describes them.
 
 It works the same in the GUI, in idat, and in an idalib worker. The GUI and
@@ -126,6 +128,47 @@ def py(value):
     if isinstance(value, list):
         return [py(v) for v in value]
     return value
+
+
+class Rows(list):
+    """A listing: the rows (as py() converts them), and what the plugin said
+    about the whole of it. Every method that takes a 'limit' returns one.
+
+    total      the rows the query found; len() is smaller when 'limit' cut
+               the rest off
+    cut        whether 'limit' did (len(self) < total)
+    truncated  whether the query itself stopped at a cap of its own, so that
+               total is a floor too (memory searches, call trees)
+    cancelled  whether the wait box was cancelled: the rows are a part only
+    notice     the backend's remark about how a scan ran, or ""
+
+    A cut listing looks like a complete one by its length alone, so check
+    'cut' (or 'complete') before reading len() as "how many"."""
+
+    total = 0
+    truncated = False
+    cancelled = False
+    notice = ""
+
+    @property
+    def cut(self):
+        return len(self) < self.total
+
+    @property
+    def complete(self):
+        """Every row the recording has: nothing cut, capped or cancelled."""
+        return not (self.cut or self.truncated or self.cancelled)
+
+
+def _rows(answer, key):
+    """An answer's listing under 'key' as Rows, with the answer's count
+    (the total found), truncated, cancelled and notice."""
+    rows = Rows(py(answer[key]))
+    rows.total = int(answer.get("count", len(rows)))
+    rows.truncated = bool(answer.get("truncated", False))
+    rows.cancelled = bool(answer.get("cancelled", False))
+    rows.notice = answer.get("notice", "")
+    return rows
 
 
 def _bytes(text):
@@ -257,22 +300,22 @@ class Session(object):
         return _bytes(call("read", ea, size)["bytes"])
 
     def segments(self, limit=400):
-        return py(call("segments", limit)["segments"])
+        return _rows(call("segments", limit), "segments")
 
     # ---- whole-recording questions -----------------------------------------
     def syscalls(self, limit=100000):
         """Every syscall: position, thread, number, name, result, arguments."""
-        return py(call("an.syscalls", limit)["syscalls"])
+        return _rows(call("an.syscalls", limit), "syscalls")
 
     def calls_to(self, target, limit=10000):
         """Every call to a function (an address, or "module!Glob*") with its
         arguments and return value."""
-        return py(call("an.trace", target, limit)["calls"])
+        return _rows(call("an.trace", target, limit), "calls")
 
     def accesses(self, lo, hi=None, kinds="rw", limit=10000):
         """Every read, write or execute ("r", "w", "x") of [lo, hi)."""
         hi = lo + 1 if hi is None else hi
-        return py(call("an.search", lo, hi, _kinds(kinds), limit)["accesses"])
+        return _rows(call("an.search", lo, hi, _kinds(kinds), limit), "accesses")
 
     def origin(self, what, size=8, at=None, through=True):
         """Where a value came from: what is a register name ("rax", "xmm0") or
@@ -317,24 +360,24 @@ class Session(object):
 
     def handles(self, limit=100000):
         """The handles the program opened and closed."""
-        return py(call("an.handles", limit)["handles"])
+        return _rows(call("an.handles", limit), "handles")
 
     def memory_map(self, limit=100000):
         """The regions at the current position: base, size, protection, type, use."""
-        return py(call("an.regions", limit)["regions"])
+        return _rows(call("an.regions", limit), "regions")
 
     def self_modifying(self, limit=100000):
-        return py(call("an.selfmod", limit)["hits"])
+        return _rows(call("an.selfmod", limit), "hits")
 
     def strings(self, min_length=8, limit=100000):
-        return py(call("an.strings", min_length, limit)["strings"])
+        return _rows(call("an.strings", min_length, limit), "strings")
 
     def buffers(self, limit=100000):
-        return py(call("an.buffers", limit)["buffers"])
+        return _rows(call("an.buffers", limit), "buffers")
 
     def call_tree(self, limit=100000):
         """The calls the function at the current position made in this run of it."""
-        return py(call("an.calltree", limit)["calls"])
+        return _rows(call("an.calltree", limit), "calls")
 
     def heat(self):
         """The memory heatmap's counts: per page, per slice of time,
@@ -434,20 +477,20 @@ class Recording(object):
         return py(self._call("drv.threads", *(["live"] if live else []))["threads"])
 
     def timeline(self, limit=10000):
-        return py(self._call("drv.timeline", limit)["events"])
+        return _rows(self._call("drv.timeline", limit), "events")
 
     def accesses(self, lo, hi=None, kinds="rw", limit=10000):
         hi = lo + 1 if hi is None else hi
-        return py(self._call("drv.accesses", lo, hi, _kinds(kinds), limit)["accesses"])
+        return _rows(self._call("drv.accesses", lo, hi, _kinds(kinds), limit), "accesses")
 
     def calls_to(self, ea, limit=10000):
-        return py(self._call("drv.calls", ea, limit)["calls"])
+        return _rows(self._call("drv.calls", ea, limit), "calls")
 
     def syscalls(self, limit=100000):
-        return py(self._call("drv.syscalls", limit)["syscalls"])
+        return _rows(self._call("drv.syscalls", limit), "syscalls")
 
     def exceptions(self):
         return py(self._call("drv.exceptions")["exceptions"])
 
     def memory_changes(self, limit=100000):
-        return py(self._call("drv.map", limit)["changes"])
+        return _rows(self._call("drv.map", limit), "changes")

@@ -110,7 +110,9 @@ IDA  <->  plugin (ida-ttd.dll)  <->  ITraceBackend  <->  backend DLL (C ABI)
   `common/python_eval.h`.
 - **`scripts/ida_ttd.py`**: the Python API (`Session`, `Recording`, `call`).
   The build copies it to `ida-ttd-python/` beside the plugin, and the plugin
-  puts that folder on IDAPython's `sys.path` when it loads.
+  puts that folder on IDAPython's `sys.path` when it loads. Listings come
+  back as `Rows` (a list with the command's `count` as `total`, and
+  `cancelled`/`truncated`): a command that lists things should send those.
 - **Settings**: declared in `ida-plugin.json` (`settings`, every one with a
   default and `"prompt": false`, so HCLI asks nothing at install; keep it
   that way), read through the `ida-settings` package by
@@ -202,7 +204,8 @@ indexes public GitHub repositories' releases daily; there is no submission.
      fires (idalib or, since ida-nexus 0.14.3, `idat`, where the plugin
      loads and `import ida_ttd` works with no setup): test them on a GUI
      database, returning from `execute_python` between the movement and
-     the check.
+     the check. The replay on open is started from a timer too, so a
+     headless database has no session until `ttd("start")`.
    - `ida_hexrays.decompile()` can hand back a decompilation cached before
      the database changed; check pseudocode with `DECOMP_NO_CACHE` (after
      `clear_cached_cfuncs()`) or in an open view.

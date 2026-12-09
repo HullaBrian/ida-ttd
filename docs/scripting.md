@@ -61,6 +61,9 @@ ensure_loaded()
   back exactly as you got them.
 - **Arguments you pass** may be ints: they are sent in hex, the plugin's number
   syntax. Positions are the exception and go as written.
+- **Listings** are `ida_ttd.Rows`: lists that also say how many entries there
+  were in all and whether the list is complete (`total`, `complete`; see
+  [Whole-recording questions](#whole-recording-questions)).
 - **Failures** raise `ida_ttd.TtdError` with the plugin's reason.
 
 ## A session
@@ -112,8 +115,26 @@ session or in the database, and answer at once the next time.
 | `s.call_tree(limit)` | `pos`, `depth`, `site`, `target`, `ret`, `call` | the calls the function at the current position made in this run of it; `call` is false for a function reached by a jump (a tail call) |
 | `s.heat()` | see below | the memory heatmap's counts |
 
-`limit` defaults to everything worth having; pass a number to cut a long
-answer short.
+`limit` caps how many entries come back: 100,000 by default (10,000 for
+`calls_to` and `accesses`), which a long recording's strings or syscalls can
+pass. The list is an `ida_ttd.Rows`, a `list` that also carries what the
+plugin said about the whole of it:
+
+| Attribute | Meaning |
+| --- | --- |
+| `total` | the entries the query found; `len()` is smaller when `limit` cut the rest |
+| `cut` | `limit` cut it (`len(rows) < rows.total`) |
+| `truncated` | the query stopped at a cap of its own, so `total` is a floor too (memory searches, call trees) |
+| `cancelled` | the wait box was cancelled; the entries are a part only |
+| `notice` | the backend's remark on how a scan ran, or `""` |
+| `complete` | none of `cut`, `truncated`, `cancelled` |
+
+```python
+st = s.strings()
+st.total, len(st), st.complete      # e.g. (122137, 100000, False): limit cut it
+```
+
+Every method that takes a `limit` returns one, `Recording`'s included.
 
 ### Where a value came from
 
@@ -260,7 +281,12 @@ for st in s.strings(8):
 ## For AI agents
 
 - Start with `s.state()` and `s.position`: a session may not be running
-  (`s.start()`), and where it is matters to every question about "now".
+  (`s.start()`), and where it is matters to every question about "now". In a
+  headless worker (the IDA MCP's `idat` or idalib) it never is at first:
+  starting the replay when a recording's database opens waits on a UI timer,
+  which only the GUI runs, so call `s.start()` yourself.
+- A listing's length is not a count: read `rows.total`, and `rows.complete`
+  before saying "every" (see [Whole-recording questions](#whole-recording-questions)).
 - Prefer the whole-recording questions over stepping: one `s.accesses(...)` or
   `s.calls_to(...)` answers what a thousand steps would, in one replay.
 - `s.origin(...)` is the tool for "where did this value come from"; follow
@@ -425,9 +451,11 @@ call("state")
 has not. The plugin must be installed there (`plugins\ida-ttd\`, where HCLI puts
 it), and any extra backends in `ida-ttd\backends\` in the IDA user directory.
 
-Neither kind of headless worker fires UI timers (`register_timer`), so the
-passes that run after a stop in the GUI (coverage, conditional moves, indirect
-calls) do not run there; requests queued with `execute_ui_requests` do.
+Neither kind of headless worker fires UI timers (`register_timer`), so what
+the GUI does from one does not happen there: the replay does not start when
+the database opens (`Session().start()` or `ttd("start")` starts it), and the
+passes after a stop (coverage, conditional moves, indirect calls) do not run.
+Requests queued with `execute_ui_requests` do run.
 
 The MCP server can run on another machine than the one with the source: paths
 are the IDA machine's. A plain `idc.eval_idc('ttd("...")')` works without the
