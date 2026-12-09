@@ -28,8 +28,11 @@ bytes). Positions stay strings in the recording's own syntax
 back unchanged. A failure raises TtdError with the plugin's reason.
 call("help") lists every command; docs/scripting.md describes them.
 
-It works the same in the GUI, in idat, and in an idalib worker. Without the
-plugin loaded, exec() this file's source and call ensure_loaded().
+It works the same in the GUI, in idat, and in an idalib worker. The GUI and
+idat load the plugin with the database, which puts this module on sys.path;
+the IDA MCP's headless workers are idat processes when the ida-mcp plugin is
+installed (ida-nexus 0.14.3 and later). Only an idalib worker may lack the
+plugin: there, exec() this file's source and call ensure_loaded().
 """
 
 import json
@@ -69,8 +72,8 @@ def loaded():
 
 def ensure_loaded(plugin="ida-ttd"):
     """Load the plugin if this IDA has not (an idalib worker may not load
-    plugins on its own). 'plugin' is a name in IDA's plugins directory or a
-    full path to the DLL."""
+    plugins on its own; the GUI and idat always have). 'plugin' is a name in
+    IDA's plugins directory or a full path to the DLL."""
     if loaded():
         return True
     ida_loader.load_plugin(plugin)

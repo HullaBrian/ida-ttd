@@ -199,8 +199,10 @@ indexes public GitHub repositories' releases daily; there is no submission.
    the MCP lease (`close_database`) when done, or the DLLs stay locked.
    - The automatic passes after a stop (coverage, conditional moves,
      indirect calls) run from UI timers, which a headless worker never
-     fires: test them on a GUI database, returning from `execute_python`
-     between the movement and the check.
+     fires (idalib or, since ida-nexus 0.14.3, `idat`, where the plugin
+     loads and `import ida_ttd` works with no setup): test them on a GUI
+     database, returning from `execute_python` between the movement and
+     the check.
    - `ida_hexrays.decompile()` can hand back a decompilation cached before
      the database changed; check pseudocode with `DECOMP_NO_CACHE` (after
      `clear_cached_cfuncs()`) or in an open view.

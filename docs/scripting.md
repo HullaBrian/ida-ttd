@@ -29,8 +29,10 @@ to do:
 import ida_ttd
 ```
 
-Where the plugin is not loaded yet (an idalib worker may not load plugins on its
-own), run the file and load it:
+That holds wherever IDA itself opened the database: the GUI, `idat`, and the
+IDA MCP's headless workers, which are `idat` processes once the ida-mcp plugin
+is installed (see [From the IDA MCP](#from-the-ida-mcp)). Only an idalib
+worker may not load plugins on its own; there, run the file and load it:
 
 ```python
 import os
@@ -391,12 +393,30 @@ backend DLLs, and `settings` shows the plugin's settings as it holds them
 ## From the IDA MCP
 
 The MCP runs Python against a GUI database when IDA is open, and in a headless
-idalib worker otherwise. Both work, and a debugger session starts in a headless
-worker too: `open_database` on a trace runs the loader, then `start` replays it.
-In either:
+worker otherwise. Both work, and a debugger session starts in a headless worker
+too: `open_database` on a trace runs the loader, then `start` replays it.
+
+With the ida-mcp plugin installed through HCLI (ida-mcp 20261204 and later,
+on ida-nexus 0.14.3 and later), a headless worker is `idat`, IDA's text-mode
+executable (`list_databases` and `open_database` report `"backend": "idat"`).
+IDA opens the database there as the GUI does: plugins load, and IDAPython is
+IDA's own, with the packages HCLI installed for plugins (`ida-settings`, so
+the plugin reads the user's settings rather than its defaults). Nothing needs
+setting up:
 
 ```python
-exec(open(r"C:\path\to\ida-ttd\scripts\ida_ttd.py").read())
+import ida_ttd
+s = ida_ttd.Session()
+ida_ttd.call("state")
+```
+
+Without the plugin, or with `IDA_NEXUS_IDALIB_ONLY=1`, the worker is idalib in
+the MCP server's own Python. That may not load ida-ttd, nor see IDA's packages;
+run the module's file and load the plugin:
+
+```python
+import os
+exec(open(os.path.expandvars(r"%APPDATA%\Hex-Rays\IDA Pro\plugins\ida-ttd\ida-ttd-python\ida_ttd.py")).read())
 ensure_loaded()
 call("state")
 ```
@@ -405,9 +425,13 @@ call("state")
 has not. The plugin must be installed there (`plugins\ida-ttd\`, where HCLI puts
 it), and any extra backends in `ida-ttd\backends\` in the IDA user directory.
 
+Neither kind of headless worker fires UI timers (`register_timer`), so the
+passes that run after a stop in the GUI (coverage, conditional moves, indirect
+calls) do not run there; requests queued with `execute_ui_requests` do.
+
 The MCP server can run on another machine than the one with the source: paths
 are the IDA machine's. A plain `idc.eval_idc('ttd("...")')` works without the
-helper module, since the plugin is loaded in the worker either way.
+helper module wherever the plugin is loaded.
 
 ## The self-test
 
