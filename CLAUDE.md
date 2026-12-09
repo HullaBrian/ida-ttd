@@ -169,9 +169,10 @@ source files: add them to the `.vcxproj` (CRLF files), then run
 The **Sogen backend** needs a Sogen source tree and a CMake build of it
 (`docs/building-the-sogen-backend.md`). Build it with `-t:Rebuild`: MSBuild does
 not relink when Sogen's libraries change. Don't build in a Sogen checkout someone
-is working in: use a snapshot (`git archive` + a CMake configure with
-`-DFETCHCONTENT_FULLY_DISCONNECTED=ON`) and pass
-`-p:SogenRoot=<snapshot> -p:SogenBuild=<build>`.
+is working in: `scripts/sogen_snapshot.py` makes a snapshot of the pinned
+commit from it (read-only), and `scripts/sogen_build.ps1` builds Sogen there
+and the backend against it (`-p:SogenRoot=<snapshot> -p:SogenBuild=<build>`).
+Keep snapshots and builds out of `%TEMP%`, which gets cleaned.
 
 **Releasing.** Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`:
 it checks the tag against `ida-plugin.json`'s `version` (bump that first),

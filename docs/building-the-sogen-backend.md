@@ -16,6 +16,25 @@ way: run `sogen_dist.py` after building, then `package.py`.
 The core does not load backends yet (that is phase 4 of the plan). Until it
 does, the backend is exercised with `ittd-probe`, which is in the solution.
 
+## The short way
+
+Two scripts do sections 1 and 2 as the release workflow does, from a Sogen
+checkout that may be in use (nothing is written to it):
+
+```bat
+python scripts\sogen_snapshot.py --git %SOGEN% --out %SNAP%
+powershell -File scripts\sogen_build.ps1 -Snapshot %SNAP% -Build %SOGEN_BUILD% [-FetchedDeps DIR]
+```
+
+`sogen_snapshot.py` writes the commit in `msbuild/sogen.pin` (or
+`--commit`) with every submodule at its recorded commit, from the
+checkout's own repositories. `sogen_build.ps1` sets up the MSVC
+environment, configures and builds Sogen with the options below, and links
+the backend with `-t:Rebuild`. `-FetchedDeps` names a folder of CMake
+FetchContent sources from an earlier build's `_deps`, so the configure
+downloads nothing. Keep both folders out of `%TEMP%`: its cleanups have
+emptied a snapshot and its build before.
+
 ## 1. Build Sogen's reader and view
 
 From a Visual Studio x64 developer prompt, against a Sogen checkout on
