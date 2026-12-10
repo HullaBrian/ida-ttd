@@ -84,6 +84,9 @@ All keyboard shortcuts: [Shortcuts](https://github.com/HullaBrian/ida-ttd/wiki/F
 - Linux/Mac support for Sogen recordings (MS recordings will never work unless there's official support from Microsoft)
 - Multi-Process Correlation (likely would only work with MS TTD... for now...)
 - Speakeasy TTD backend
+- PCAP correlation
+    - Unsure how possible this is, but it may be useful to correlate packets from a PCAP with a TTD trace and
+      locate where/when certain things were transmitted/received
 
 ## Credits
 
