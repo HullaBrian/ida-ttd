@@ -80,7 +80,10 @@ All keyboard shortcuts: [Shortcuts](https://github.com/HullaBrian/ida-ttd/wiki/F
 
 ## Future Work/Ideas
 - Function/memory query language
-- Linux support for Sogen recordings (MS recordings will never work unless there's official support from Microsoft)
+- YARA-like integration to search for bytes in recordings
+- Linux/Mac support for Sogen recordings (MS recordings will never work unless there's official support from Microsoft)
+- Multi-Process Correlation (likely would only work with MS TTD... for now...)
+- Speakeasy TTD backend
 
 ## Credits
 
