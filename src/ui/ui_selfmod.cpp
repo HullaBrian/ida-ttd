@@ -7,7 +7,9 @@ namespace idattd
     //=======================================================================
     // SelfModChooser
     //=======================================================================
-    static const int   g_sm_widths[] = { 18, 5, 16, 30, 16, 8 };
+    // Size and Runs are numbers: CHCOL_DEC sorts them as such (IDA sorts the
+    // text otherwise, so 10 came before 9).
+    static const int   g_sm_widths[] = { 18, CHCOL_DEC | 5, 16, 30, 16, CHCOL_DEC | 8 };
     static const char *g_sm_header[] = { "Address", "Size", "Written at", "Written by",
                                          "First run at", "Runs" };
 
@@ -31,8 +33,24 @@ namespace idattd
         cols->at(5).sprnt("%llu", (unsigned long long)h.executions);
     }
 
-    // Selecting a row shows the written code; travelling goes to the write,
-    // in the stub that unpacked it (position_of).
+    static const int SM_COL_FIRST_RUN = 4;      // "First run at"
+
+    // Double-click: on "First run at", travel to the first run of the
+    // written code; anywhere else, to the write, in the stub that unpacked
+    // it (position_of).
+    chooser_t::cbret_t idaapi SelfModChooser::enter(size_t n)
+    {
+        if ( n < m_rows.size() )
+        {
+            const SelfModHit &h = m_rows[n];
+            bool to_run = h.execute_pos.is_valid()
+                       && chooser_current_column(m_title.c_str()) == SM_COL_FIRST_RUN;
+            travel_to(m_mgr, to_run ? h.execute_pos : h.write_pos, m_made);
+        }
+        return cbret_t(n, NOTHING_CHANGED);
+    }
+
+    // Selecting a row shows the written code.
     ea_t idaapi SelfModChooser::get_ea(size_t n) const
     {
         return n < m_rows.size() ? m_rows[n].address : BADADDR;

@@ -56,7 +56,7 @@ namespace idattd
     //=======================================================================
     // BuffersChooser
     //=======================================================================
-    static const int   g_rb_widths[] = { 18, 8, 16, 16, 16, 28, 8, 50 };
+    static const int   g_rb_widths[] = { 18, 8, 16, 16, 16, 28, CHCOL_DEC | 8, 50 };
     static const char *g_rb_header[] = { "Address", "Size", "Kind", "First write", "Last write",
                                          "Written by", "Writes", "Preview" };
 

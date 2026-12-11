@@ -163,7 +163,7 @@ namespace idattd
             { actions::INDIRECT_CLR, "Clear resolved indirect calls", &m_indirectClear, nullptr,
               "Remove the comments and cross-references Resolve indirect calls added",
               NO_ICON, ITEM, MENU, SUB_ANNOTATE },
-            // On the disassembly's right-click menu only.
+            // On the disassembly's and the hex view's right-click menus only.
             { actions::REREAD, "Re-read memory from the recording", &m_reread, nullptr,
               "Discard IDA's copy of the selected range, read it again from the recording "
               "and disassemble it",

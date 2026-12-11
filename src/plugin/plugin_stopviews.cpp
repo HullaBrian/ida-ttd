@@ -38,9 +38,24 @@ namespace idattd
     // focus). Later resumes before the stop settles are the same movement.
     void Plugin::begin_movement()
     {
-        if ( m_mgr.resume_serial() != m_settledResume )
-            return;
         TWidget *cur = get_current_widget();
+        if ( m_mgr.resume_serial() != m_settledResume )
+        {
+            // Not settled: another resume of this movement, or a new step
+            // taken within DEFER_MS of the last stop, before its after-stop
+            // work ran. Both are one movement to do_after_stop, which runs
+            // once, after the last stop (it cannot run here: IDA's own stop
+            // handling has not happened yet). But a step taken from
+            // pseudocode after a movement that began elsewhere must still
+            // count as stepping from that view, or the windows it opens are
+            // never closed.
+            if ( m_stepView == nullptr && cur != nullptr && get_widget_type(cur) == BWN_PSEUDOCODE )
+            {
+                m_stepView = cur;
+                diag("movement: a step from pseudocode before the last stop settled");
+            }
+            return;
+        }
         m_stepView = cur != nullptr && get_widget_type(cur) == BWN_PSEUDOCODE ? cur : nullptr;
         list_pseudocode_views(m_viewsBefore);
         std::vector<TWidget *> disasm;

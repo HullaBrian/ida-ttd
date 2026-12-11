@@ -67,7 +67,17 @@ namespace idattd
         // whole stack live.
         ea_t origin = chain_origin(m_mgr, c);
         cols->at(6) = origin != BADADDR ? described(origin) : qstring();
-        cols->at(7) = c.api != BADADDR ? described(c.api) : qstring();
+        // The system call itself. Where it was made from matters only when
+        // that is not its own ntdll stub (an inline syscall, which a stub's
+        // name would hide): a stub is a named export, an inline syscall
+        // instruction sits inside some function with no name of its own.
+        const char *sys = mapcall_name(c.syscall);
+        if ( sys == nullptr )
+            cols->at(7) = c.api != BADADDR ? described(c.api) : qstring();
+        else if ( c.api == BADADDR || has_name(get_flags(c.api)) )
+            cols->at(7) = sys;
+        else
+            cols->at(7).sprnt("%s (inline, at %s)", sys, described(c.api).c_str());
         // Every recorded frame, innermost first. One call the program makes
         // (loading a DLL, its malloc) can be behind dozens of changes that
         // "Requested by" attributes alike; the library frames inside it, and
@@ -108,7 +118,7 @@ namespace idattd
     //=======================================================================
     // Re-read memory from the recording
     //=======================================================================
-    int idaapi RereadHandler::activate(action_activation_ctx_t *)
+    int idaapi RereadHandler::activate(action_activation_ctx_t *ctx)
     {
         if ( mgr() == nullptr || !mgr()->is_active() )
         {
@@ -116,11 +126,14 @@ namespace idattd
             return 1;
         }
 
-        // A selection in the disassembly, else ask (the menu, nothing selected).
+        // A selection in the view the action came from (instructions in the
+        // disassembly, bytes in the hex view), else ask (the menu, nothing
+        // selected).
+        TWidget *view = ctx != nullptr ? ctx->widget : nullptr;
         ea_t lo = BADADDR, hi = BADADDR;
-        if ( !read_range_selection(nullptr, &lo, &hi) || lo >= hi )
+        if ( !read_range_selection(view, &lo, &hi) || lo >= hi )
         {
-            ea_t here = get_screen_ea();
+            ea_t here = ctx != nullptr && ctx->cur_ea != BADADDR ? ctx->cur_ea : get_screen_ea();
             if ( here == BADADDR )
             {
                 warning("Put the cursor on an address, or select a range, first.");
@@ -366,26 +379,6 @@ namespace idattd
         return n < m_rows.size() ? m_rows[n].base : BADADDR;
     }
 
-    // The column of the cell double-clicked in the chooser titled 'title', -1
-    // when unknown: enter() is told the row only, and Qt knows the rest
-    // (scripts/ida_ttd_qt.py).
-    static int current_column(const char *title)
-    {
-        extlang_object_t py = find_extlang_by_name("Python");
-        idc_value_t rv;
-        qstring err, expr;
-        // The titles passed here are the plugin's own, with no quotes in them.
-        expr.sprnt("ida_ttd_qt.chooser_current_column('%s')", title);
-        if ( py != nullptr && py->eval_snippet != nullptr && py->eval_expr != nullptr
-          && py->eval_snippet("import ida_ttd_qt\n", &err)
-          && py->eval_expr(&rv, BADADDR, expr.c_str(), &err)
-          && rv.vtype == VT_LONG )
-        {
-            return (int)rv.num;
-        }
-        return -1;
-    }
-
     static const int AM_COL_ALLOCATED = 6;      // "Allocated at"
 
     // Double-click: on "Allocated at", travel there (as Ctrl+E); anywhere
@@ -394,7 +387,7 @@ namespace idattd
     {
         if ( n >= m_rows.size() )
             return cbret_t(n, NOTHING_CHANGED);
-        if ( current_column(TITLE) == AM_COL_ALLOCATED )
+        if ( chooser_current_column(TITLE) == AM_COL_ALLOCATED )
             return edit(n);
         jumpto(m_rows[n].base);
         return cbret_t(n, NOTHING_CHANGED);

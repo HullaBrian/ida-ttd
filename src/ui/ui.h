@@ -55,6 +55,12 @@ namespace idattd
     // again after a fork switch, would never show.
     void make_title_unique(qstring *title);
 
+    // The column of the cell double-clicked in the chooser titled 'title', -1
+    // when unknown (no IDAPython or Qt): enter() is told the row only, and Qt
+    // knows the rest (scripts/ida_ttd_qt.py). For a listing whose columns
+    // hold different places to go. 'title' must have no single quotes.
+    int chooser_current_column(const char *title);
+
     // The base of the listings made from the recording: a snapshot of rows,
     // the manager, the recording they came from (RecordingStamp), and the
     // title, owned here since chooser_base_t keeps the pointer, not a copy.
@@ -254,7 +260,8 @@ namespace idattd
     };
 
     // Code the program wrote and then ran, one row per executed address.
-    // Selecting a row shows the code; Enter time-travels to the write.
+    // Selecting a row shows the code; Enter time-travels to the write, or on
+    // the "First run at" column to the first run.
     class SelfModChooser : public ListingChooser<SelfModHit>
     {
     public:
@@ -262,6 +269,7 @@ namespace idattd
 
         void    idaapi get_row(qstrvec_t *cols, int *icon, chooser_item_attrs_t *attrs, size_t n) const override;
         ea_t    idaapi get_ea(size_t n) const override;
+        cbret_t idaapi enter(size_t n) override;
 
     private:
         // The write, in the stub that unpacked the code.

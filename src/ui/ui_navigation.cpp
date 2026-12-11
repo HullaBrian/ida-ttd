@@ -64,6 +64,22 @@ namespace idattd
         }
     }
 
+    int chooser_current_column(const char *title)
+    {
+        extlang_object_t py = find_extlang_by_name("Python");
+        idc_value_t rv;
+        qstring err, expr;
+        expr.sprnt("ida_ttd_qt.chooser_current_column('%s')", title);
+        if ( py != nullptr && py->eval_snippet != nullptr && py->eval_expr != nullptr
+          && py->eval_snippet("import ida_ttd_qt\n", &err)
+          && py->eval_expr(&rv, BADADDR, expr.c_str(), &err)
+          && rv.vtype == VT_LONG )
+        {
+            return (int)rv.num;
+        }
+        return -1;
+    }
+
     void travel_to(TraceManager *mgr, Position p, const RecordingStamp &made)
     {
         if ( mgr == nullptr || !mgr->is_active() || !p.is_valid() )

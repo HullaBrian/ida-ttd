@@ -143,9 +143,13 @@ namespace idattd
                     attach_action_to_popup(widget, popup, actions::MEM_SEARCH, "TTD/");
                     attach_action_to_popup(widget, popup, actions::REREAD, "TTD/");
                 }
-                // Highlight bytes, then find what read, wrote or ran them.
+                // Highlight bytes, then find what read, wrote or ran them, or
+                // read them again from the recording.
                 if ( wt == BWN_HEXVIEW )
+                {
                     attach_action_to_popup(widget, popup, actions::MEM_SEARCH, "TTD/");
+                    attach_action_to_popup(widget, popup, actions::REREAD, "TTD/");
+                }
                 // Where a register's or memory's value came from.
                 if ( wt == BWN_CPUREGS || wt == BWN_HEXVIEW || wt == BWN_DISASM )
                 {
@@ -223,8 +227,12 @@ namespace idattd
             // <name>+offset through the debug-name list, but exports and PDB
             // symbols only set IDB names, so frames showed raw addresses.
             // Mirror each name into the debug-name list, deletions too, or a
-            // deleted name would live on in those views.
-            if ( new_name != nullptr && new_name[0] != '\0' )
+            // deleted name would live on in those views. A deletion does
+            // not arrive as an empty name: IDA reports the dummy name it
+            // falls back to (sub_...), and the address then has no real
+            // name (measured in 9.5). Mirroring that left the old debug
+            // name in place, which IDA kept showing as the name.
+            if ( new_name != nullptr && new_name[0] != '\0' && has_name(get_flags(ea)) )
                 set_debug_name(ea, new_name);
             else
                 del_debug_names(ea, ea + 1);

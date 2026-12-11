@@ -7,7 +7,7 @@ namespace idattd
     //=======================================================================
     // MemAccessChooser
     //=======================================================================
-    static const int   g_ma_widths[] = { 16, 8, 8, 18, 6, 28 };
+    static const int   g_ma_widths[] = { 16, 8, 8, 18, CHCOL_DEC | 6, 28 };
     static const char *g_ma_header[] = { "Position", "Thread", "Access",
                                          "Address", "Size", "Instruction" };
 
