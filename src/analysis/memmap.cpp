@@ -57,6 +57,22 @@ namespace idattd
         return p;
     }
 
+    const char *mapcall_name(uint32_t syscall)
+    {
+        switch ( syscall )
+        {
+            case ITTD_MAPCALL_ALLOCATE_VIRTUAL_MEMORY:    return "NtAllocateVirtualMemory";
+            case ITTD_MAPCALL_ALLOCATE_VIRTUAL_MEMORY_EX: return "NtAllocateVirtualMemoryEx";
+            case ITTD_MAPCALL_PROTECT_VIRTUAL_MEMORY:     return "NtProtectVirtualMemory";
+            case ITTD_MAPCALL_FREE_VIRTUAL_MEMORY:        return "NtFreeVirtualMemory";
+            case ITTD_MAPCALL_MAP_VIEW_OF_SECTION:        return "NtMapViewOfSection";
+            case ITTD_MAPCALL_MAP_VIEW_OF_SECTION_EX:     return "NtMapViewOfSectionEx";
+            case ITTD_MAPCALL_UNMAP_VIEW_OF_SECTION:      return "NtUnmapViewOfSection";
+            case ITTD_MAPCALL_UNMAP_VIEW_OF_SECTION_EX:   return "NtUnmapViewOfSectionEx";
+            default:                                      return nullptr;
+        }
+    }
+
     qstring protection_text(uint32_t protect)
     {
         uchar p = protection_perm(protect);
@@ -457,7 +473,11 @@ namespace idattd
             w.u64((uint64_t)c.base);
             w.u64(c.size);
             w.u32(c.protect);
-            w.u8((uint8_t)((c.exact ? 1 : 0) | (c.other_process ? 2 : 0) | (c.in_module ? 4 : 0)));
+            // The syscall rides in the flag byte's top five bits rather than
+            // a field of its own, so maps saved before it still read (as 0,
+            // unknown) and no saved map has to be rebuilt.
+            w.u8((uint8_t)((c.exact ? 1 : 0) | (c.other_process ? 2 : 0) | (c.in_module ? 4 : 0)
+                         | ((c.syscall & 0x1F) << 3)));
             uint8_t nc = c.chain_n <= RegionChange::MAX_CHAIN
                        ? c.chain_n : (uint8_t)RegionChange::MAX_CHAIN;
             w.u8(nc);
@@ -507,6 +527,7 @@ namespace idattd
                 c.exact         = (f & 1) != 0;
                 c.other_process = (f & 2) != 0;
                 c.in_module     = (f & 4) != 0;
+                c.syscall       = (uint8_t)(f >> 3);
                 uint8_t nc      = r.u8();
                 if ( nc > RegionChange::MAX_CHAIN )
                 {
@@ -587,6 +608,7 @@ namespace idattd
             c.call_pos = Position{ m.call_pos.hi, m.call_pos.lo };
             c.tid      = m.tid;
             c.api      = m.api == ITTD_BADADDR ? BADADDR : (ea_t)m.api;
+            c.syscall  = m.syscall <= 0x1F ? (uint8_t)m.syscall : 0;
             c.chain_n  = (uint8_t)std::min<uint32_t>(m.chain_n, RegionChange::MAX_CHAIN);
             for ( uint8_t k = 0; k < c.chain_n; k++ )
                 c.chain[k] = m.chain[k] == ITTD_BADADDR ? BADADDR : (ea_t)m.chain[k];

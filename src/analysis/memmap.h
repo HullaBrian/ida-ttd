@@ -41,6 +41,8 @@ namespace idattd
     // Windows page protection helpers. PAGE_* values are a stable ABI, so these
     // work on any recording.
     qstring protection_text(uint32_t protect);   // "RWX", "R--", "R-X (guard)", ...
+    // The name of an ITTD_MAPCALL_* system call; nullptr for 0 or unknown.
+    const char *mapcall_name(uint32_t syscall);
     uchar   protection_perm(uint32_t protect);   // SEGPERM_* mask
 
     struct RegionChange
@@ -55,6 +57,11 @@ namespace idattd
         // Runtime address of the syscall stub called, so the listing can name
         // it (and tell the two ntdlls of a WoW64 recording apart).
         ea_t     api = BADADDR;
+        // The system call that made the change (ITTD_MAPCALL_*), which the
+        // listing names: 'api' is the export the stub is (Nt or Zw, as IDA
+        // names it), or for an inline syscall the function that holds it.
+        // 0 when the backend did not say.
+        uint8_t  syscall = 0;
         // The call chain, innermost first: chain[0] called the syscall, then
         // one frame per module boundary crossed. A heap allocation can be
         // twenty frames deep in ntdll, so the innermost N frames would not

@@ -30,6 +30,7 @@ namespace idattd
         struct WatchDesc
         {
             const char *name;
+            uint32_t    syscall;  // ITTD_MAPCALL_*
             uint8_t     kind;
             size_t      nargs;
             int         iProc;    // ProcessHandle argument
@@ -59,14 +60,22 @@ namespace idattd
         // need no recovery. Map's process handle is its second argument.
         static const WatchDesc kWatches[] =
         {
-            { "NtAllocateVirtualMemory", ITTD_MAP_ALLOC,     6, 0, 1,  3,  5, true,  true  },
-            { "NtProtectVirtualMemory",  ITTD_MAP_PROTECT,   5, 0, 1,  2,  3, true,  true  },
-            { "NtFreeVirtualMemory",     ITTD_MAP_FREE,      4, 0, 1,  2,  3, true,  false },
-            { "NtMapViewOfSection",      ITTD_MAP_MAPVIEW,  10, 1, 2,  6,  9, true,  true  },
-            { "NtUnmapViewOfSection",    ITTD_MAP_UNMAPVIEW, 2, 0, 1, -1, -1, false, false },
-            { "NtAllocateVirtualMemoryEx", ITTD_MAP_ALLOC,   7, 0, 1,  2,  4, true,  true  },
-            { "NtMapViewOfSectionEx",    ITTD_MAP_MAPVIEW,   9, 1, 2,  4,  6, true,  true  },
-            { "NtUnmapViewOfSectionEx",  ITTD_MAP_UNMAPVIEW, 3, 0, 1, -1, -1, false, false },
+            { "NtAllocateVirtualMemory", ITTD_MAPCALL_ALLOCATE_VIRTUAL_MEMORY,
+              ITTD_MAP_ALLOC,     6, 0, 1,  3,  5, true,  true  },
+            { "NtProtectVirtualMemory",  ITTD_MAPCALL_PROTECT_VIRTUAL_MEMORY,
+              ITTD_MAP_PROTECT,   5, 0, 1,  2,  3, true,  true  },
+            { "NtFreeVirtualMemory",     ITTD_MAPCALL_FREE_VIRTUAL_MEMORY,
+              ITTD_MAP_FREE,      4, 0, 1,  2,  3, true,  false },
+            { "NtMapViewOfSection",      ITTD_MAPCALL_MAP_VIEW_OF_SECTION,
+              ITTD_MAP_MAPVIEW,  10, 1, 2,  6,  9, true,  true  },
+            { "NtUnmapViewOfSection",    ITTD_MAPCALL_UNMAP_VIEW_OF_SECTION,
+              ITTD_MAP_UNMAPVIEW, 2, 0, 1, -1, -1, false, false },
+            { "NtAllocateVirtualMemoryEx", ITTD_MAPCALL_ALLOCATE_VIRTUAL_MEMORY_EX,
+              ITTD_MAP_ALLOC,     7, 0, 1,  2,  4, true,  true  },
+            { "NtMapViewOfSectionEx",    ITTD_MAPCALL_MAP_VIEW_OF_SECTION_EX,
+              ITTD_MAP_MAPVIEW,   9, 1, 2,  4,  6, true,  true  },
+            { "NtUnmapViewOfSectionEx",  ITTD_MAPCALL_UNMAP_VIEW_OF_SECTION_EX,
+              ITTD_MAP_UNMAPVIEW, 3, 0, 1, -1, -1, false, false },
         };
 
         static const uint64_t PAGE = 0x1000;
@@ -769,6 +778,7 @@ namespace idattd
                 c.chain_n  = 1;
             }
             c.tid      = rc.os_tid;
+            c.syscall  = rc.d->syscall;
             c.kind     = rc.d->kind;
             c.base     = rc.base;
             c.size     = rc.size;

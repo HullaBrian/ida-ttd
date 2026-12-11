@@ -191,7 +191,9 @@ indexes public GitHub repositories' releases daily; there is no submission.
    and fork sections; `ITTD_PROBE_SCAN_DUMP=<prefix>` writes every recovered
    string/buffer to TSV for diffing before/after a change;
    `ITTD_PROBE_MAP_DUMP=1` dumps the memory map; `ITTD_PROBE_FIND=<text>` searches
-   recovered strings.
+   recovered strings (and says how much of each is in memory at its position);
+   `ITTD_PROBE_FRAMES=HI:LO` walks the real call frames back from a position
+   (what step-out-backward finds) and stops.
 2. **Plugin/UI changes: in IDA through the `ida` MCP**, which may run on a
    different machine than the source. The user installs builds by hand:
    tell them which DLLs changed with their sha256, then verify the installed

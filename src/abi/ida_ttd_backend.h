@@ -107,8 +107,10 @@ extern "C" {
  * ITTD_TRUNC_CANCELLED was added within 4 (a backend built before it sets 1
  * for a cancelled prefix, which the core still reads correctly), so that
  * backends built for 4, which check for 4 exactly, keep loading.
+ * 5 (additive): ittd_mapping_change.syscall (was 'reserved', always 0) and
+ * the ITTD_MAPCALL_* values.
  */
-#define ITTD_ABI_VERSION 4u
+#define ITTD_ABI_VERSION 5u
 #define ITTD_ABI_LAYOUT  4u
 
 #define ITTD_BADADDR 0xFFFFFFFFFFFFFFFFull
@@ -495,6 +497,21 @@ typedef struct ittd_range
 #define ITTD_REGION_MMIO     5u   /* device or host-aliased memory */
 #define ITTD_REGION_HOST     6u   /* reserved by the recording host, not the program */
 
+/* ittd_mapping_change.syscall: the system call that made the change, so a
+ * listing can name it. 'api' alone named the ntdll export the stub is (Nt or
+ * Zw, whichever IDA picked), or for a syscall made inline the function that
+ * holds it. 0 when not said: ITTD_MAP_STATE entries, and backends before ABI
+ * 5. At most 31: the core stores it in five bits. */
+#define ITTD_MAPCALL_UNKNOWN                 0u
+#define ITTD_MAPCALL_ALLOCATE_VIRTUAL_MEMORY 1u  /* NtAllocateVirtualMemory */
+#define ITTD_MAPCALL_ALLOCATE_VIRTUAL_MEMORY_EX 2u  /* NtAllocateVirtualMemoryEx */
+#define ITTD_MAPCALL_PROTECT_VIRTUAL_MEMORY  3u  /* NtProtectVirtualMemory */
+#define ITTD_MAPCALL_FREE_VIRTUAL_MEMORY     4u  /* NtFreeVirtualMemory */
+#define ITTD_MAPCALL_MAP_VIEW_OF_SECTION     5u  /* NtMapViewOfSection */
+#define ITTD_MAPCALL_MAP_VIEW_OF_SECTION_EX  6u  /* NtMapViewOfSectionEx */
+#define ITTD_MAPCALL_UNMAP_VIEW_OF_SECTION   7u  /* NtUnmapViewOfSection */
+#define ITTD_MAPCALL_UNMAP_VIEW_OF_SECTION_EX 8u /* NtUnmapViewOfSectionEx */
+
 #define ITTD_CHAIN_MAX 8
 
 typedef struct ittd_mapping_change
@@ -513,7 +530,7 @@ typedef struct ittd_mapping_change
     uint32_t      protect;          /* PAGE_* on Windows, or the free type */
     uint32_t      flags;            /* ITTD_MAP_F_* */
     uint32_t      tid;
-    uint32_t      reserved;
+    uint32_t      syscall;          /* ITTD_MAPCALL_*; 0 if not said */
     /* What the range looks like afterwards, as VirtualQuery would say (see
      * above for the values). Zero where the backend cannot tell; required for
      * ITTD_MAP_STATE, where 'protect' is the protection of committed memory

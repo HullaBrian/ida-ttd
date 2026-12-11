@@ -417,6 +417,49 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    /* ---- ITTD_PROBE_FRAMES=HI:LO: the real call frames there ------------- */
+    /* What step-out-backward walks: each frame's caller, found in the
+       recording (query_frame_entry), up to the thread's outermost frame or
+       where the recording began. Then the probe stops. For comparing with a
+       memory-map change's chain, which only knows calls made during the
+       recording. */
+    if ( getenv("ITTD_PROBE_FRAMES") != NULL && HAS(query_frame_entry) )
+    {
+        ittd_position at = { 0, 0 };
+        unsigned long long hi = 0, lo = 0;
+        uint32_t tid = 0;
+        int depth;
+        if ( sscanf(getenv("ITTD_PROBE_FRAMES"), "%llx:%llx", &hi, &lo) != 2 )
+        {
+            fprintf(stderr, "ITTD_PROBE_FRAMES: HI:LO in hex\n");
+            return 1;
+        }
+        at.hi = hi;
+        at.lo = lo;
+        api->cursor_seek(c, at);
+        api->cursor_thread(c, &tid);
+        printf("\nframes at %s, thread %u, pc %llx\n", pos_text(at), tid, (unsigned long long)rip_at(c, at));
+        for ( i = 0; i < nthr; i++ )
+            if ( thr[i].tid == tid )
+                printf("  the thread: %s..%s (the recording: %s..%s)\n", pos_text(thr[i].created),
+                       pos_text(thr[i].exited), pos_text(info.first), pos_text(info.last));
+        for ( depth = 0; depth < 32; depth++ )
+        {
+            ittd_position call;
+            uint64_t fn = 0;
+            int rc = api->query_frame_entry(B, at, tid, 0x100000000ull, &call, &fn);
+            if ( rc != ITTD_OK )
+            {
+                printf("  #%d: no caller found (%s)\n", depth, api->last_error(B));
+                break;
+            }
+            printf("  #%d: called %llx from %llx at %s\n", depth, (unsigned long long)fn,
+                   (unsigned long long)rip_at(c, call), pos_text(call));
+            at = call;
+        }
+        return 0;
+    }
+
     /* ---- positions and registers ------------------------------------------ */
     printf("\npositions\n");
     {
@@ -911,7 +954,7 @@ int main(int argc, char **argv)
     {
         ittd_mapping_change *mc;
         ittd_name *names = NULL;
-        size_t n = 0, nn = 0, k, at_start = 0, rwx = 0;
+        size_t n = 0, nn = 0, k, at_start = 0, rwx = 0, syscall_wrong = 0;
         int ordered = 1, files_ok = 1;
         int trunc = 0;
         printf("\nmemory map\n");
@@ -932,8 +975,26 @@ int main(int argc, char **argv)
         }
         for ( k = 0; k < n; k++ )
         {
+            uint32_t sc = mc[k].syscall;
+            int fits;
             if ( mc[k].flags & ITTD_MAP_F_AT_START )
                 at_start++;
+            /* A change made by a call names that call, and the call is one
+               that makes this kind of change (ABI 5). */
+            switch ( mc[k].kind )
+            {
+                case ITTD_MAP_ALLOC:     fits = sc == ITTD_MAPCALL_ALLOCATE_VIRTUAL_MEMORY
+                                             || sc == ITTD_MAPCALL_ALLOCATE_VIRTUAL_MEMORY_EX; break;
+                case ITTD_MAP_PROTECT:   fits = sc == ITTD_MAPCALL_PROTECT_VIRTUAL_MEMORY; break;
+                case ITTD_MAP_FREE:      fits = sc == ITTD_MAPCALL_FREE_VIRTUAL_MEMORY; break;
+                case ITTD_MAP_MAPVIEW:   fits = sc == ITTD_MAPCALL_MAP_VIEW_OF_SECTION
+                                             || sc == ITTD_MAPCALL_MAP_VIEW_OF_SECTION_EX; break;
+                case ITTD_MAP_UNMAPVIEW: fits = sc == ITTD_MAPCALL_UNMAP_VIEW_OF_SECTION
+                                             || sc == ITTD_MAPCALL_UNMAP_VIEW_OF_SECTION_EX; break;
+                default:                 fits = 1; break;
+            }
+            if ( !fits && api->abi_version >= 5 && syscall_wrong++ < 3 )
+                printf("  kind %u at %s names syscall %u\n", mc[k].kind, pos_text(mc[k].pos), sc);
             if ( k > 0 && (mc[k].pos.hi < mc[k - 1].pos.hi
                         || (mc[k].pos.hi == mc[k - 1].pos.hi && mc[k].pos.lo < mc[k - 1].pos.lo)) )
                 ordered = 0;
@@ -974,6 +1035,7 @@ int main(int argc, char **argv)
             check(at_start > 0, "  the map at the start is there");
         check(ordered, "  entries are in position order");
         check(files_ok, "  every file index names a file");
+        check(syscall_wrong == 0, "  every change made by a call names a syscall that makes that change");
         /* ttd-traces\inlinesys (inlinesys.c): NtAllocateVirtualMemory four
            ways, each with a size of its own. The last two make the syscall
            inline in a function that returns something other than the status,
@@ -1758,7 +1820,7 @@ int main(int argc, char **argv)
         ittd_fork_settings fs;
         ittd_string_hit *sh;
         ittd_buffer_hit *bh;
-        size_t n = 0, k, sampled = 0, there = 0;
+        size_t n = 0, k, sampled = 0, there = 0, late = 0;
         int trunc = 0, rc;
         memset(&fs, 0, sizeof(fs));
         fs.size = sizeof(fs);
@@ -1781,36 +1843,56 @@ int main(int argc, char **argv)
                        sh[k].wide ? "L" : "", sh[k].text);
             for ( k = 0; k < n; k += n / 32 + 1 )
             {
-                uint8_t mem[8], kn[8];
-                size_t got = 0;
+                uint8_t mem[64], kn[64];
+                size_t got = 0, len = strlen(sh[k].text);
                 ittd_position after = sh[k].pos;
                 if ( sh[k].wide || (sh[k].pos.hi == info.first.hi && sh[k].pos.lo == info.first.lo) )
                     continue;
+                if ( len > sizeof(mem) )
+                    len = sizeof(mem);
                 sampled++;
-                /* The Sogen scans give the step after the completing write
-                   (as Sogen's own scanner counts), so the string is there
-                   at the position itself; one step later as well, unless it
-                   lived a single step (a memset cutting a longer string, then
-                   clearing it). Either counts. */
+                /* A string's position is where it is complete: travelling
+                   there must show all of it, not all but the last write
+                   (the user saw "google.co" for "google.com"). One step
+                   later is counted apart, as that off-by-one. */
                 if ( api->cursor_seek(c, after) == ITTD_OK
-                  && api->cursor_read_memory(c, sh[k].address, mem, kn, 4, &got) == ITTD_OK
-                  && got == 4 && memcmp(mem, sh[k].text, 4) == 0 )
+                  && api->cursor_read_memory(c, sh[k].address, mem, kn, len, &got) == ITTD_OK
+                  && got == len && memcmp(mem, sh[k].text, len) == 0 )
                     there++;
                 else if ( (after.lo++, api->cursor_seek(c, after) == ITTD_OK)
-                  && api->cursor_read_memory(c, sh[k].address, mem, kn, 4, &got) == ITTD_OK
-                  && got == 4 && memcmp(mem, sh[k].text, 4) == 0 )
-                    there++;
+                  && api->cursor_read_memory(c, sh[k].address, mem, kn, len, &got) == ITTD_OK
+                  && got == len && memcmp(mem, sh[k].text, len) == 0 )
+                {
+                    late++;
+                    if ( late <= 3 )
+                        printf("  complete only a step later: %s  %llx  \"%.40s\"\n", pos_text(sh[k].pos),
+                               (unsigned long long)sh[k].address, sh[k].text);
+                }
                 else
-                    printf("  not there: %s  %llx  \"%.40s\" (read %zu: %02x %02x %02x %02x)\n", pos_text(after),
+                    printf("  not there: %s  %llx  \"%.40s\" (read %zu: %02x %02x %02x %02x)\n", pos_text(sh[k].pos),
                            (unsigned long long)sh[k].address, sh[k].text, got, mem[0], mem[1], mem[2], mem[3]);
             }
-            printf("  %zu of %zu sampled ASCII strings in memory at or just after their position\n", there, sampled);
+            printf("  %zu of %zu sampled ASCII strings whole in memory at their position, %zu a step later\n",
+                   there, sampled, late);
             if ( getenv("ITTD_PROBE_FIND") != NULL )
                 for ( k = 0; k < n; k++ )
                     if ( strstr(sh[k].text, getenv("ITTD_PROBE_FIND")) != NULL )
-                        printf("  found at %llx, %s: %s\"%.80s\"\n", (unsigned long long)sh[k].address,
-                               pos_text(sh[k].pos), sh[k].wide ? "L" : "", sh[k].text);
-            check(there == sampled, "  a string is in memory after the write that completed it");
+                    {
+                        /* And what memory holds there: the whole string, or
+                           how many of its characters. */
+                        uint8_t mem[128], kn[128];
+                        size_t got = 0, len = strlen(sh[k].text), w = sh[k].wide ? 2 : 1, ok = 0;
+                        if ( len * w > sizeof(mem) )
+                            len = sizeof(mem) / w;
+                        if ( api->cursor_seek(c, sh[k].pos) == ITTD_OK
+                          && api->cursor_read_memory(c, sh[k].address, mem, kn, len * w, &got) == ITTD_OK )
+                            while ( ok < len && ok * w < got && mem[ok * w] == (uint8_t)sh[k].text[ok]
+                                 && (w == 1 || mem[ok * w + 1] == 0) )
+                                ok++;
+                        printf("  found at %llx, %s: %s\"%.80s\" (%zu of %zu there)\n", (unsigned long long)sh[k].address,
+                               pos_text(sh[k].pos), sh[k].wide ? "L" : "", sh[k].text, ok, len);
+                    }
+            check(there == sampled, "  a string is whole in memory at its position");
             if ( getenv("ITTD_PROBE_SCAN_DUMP") != NULL )
             {
                 char path[1024];

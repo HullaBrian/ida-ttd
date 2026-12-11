@@ -394,6 +394,17 @@ namespace idattd
                     return;
                 const TtdPosition pos = t->GetPosition();
                 const uint64_t    ip  = (uint64_t)t->GetProgramCounter();
+                // A string's position is where it is whole: after this write.
+                // The callback's position is the writing instruction's, where
+                // memory still holds what was there before (the callback
+                // itself already reads the new bytes), so travelling to it
+                // showed "google.co" for "google.com". One step on, on this
+                // thread (as next_on_thread in msttd_queries.cpp; for the
+                // last instruction before a sequence point the seek lands on
+                // the next position there is). Buffers and self-modifying
+                // code keep the write's own position: they name the writer.
+                TtdPosition whole = pos;
+                whole.Steps = (StepCount)((uint64_t)pos.Steps + 1);
                 ++m_clock;
                 if ( watched_for_exec(a, a + n) )
                     m_last.assign(a, a + n, pos, ip);
@@ -417,7 +428,7 @@ namespace idattd
                         memset(win.bytes.data() + at, 0xFF, gap);
                     memcpy(win.bytes.data() + at + gap, bytes, n);
                     win.hi  = a + n;
-                    win.pos = pos;
+                    win.pos = whole;
                     return;
                 }
                 flush(win, t);
@@ -427,7 +438,7 @@ namespace idattd
                 win.base = a - before;
                 win.lo   = a;
                 win.hi   = a + n;
-                win.pos  = pos;
+                win.pos  = whole;
                 win.bytes.assign(size_t(before), 0xFF);
                 if ( before != 0 && !read(t, win.base, size_t(before), win.bytes.data()) )
                 {
