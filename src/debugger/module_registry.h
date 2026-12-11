@@ -193,6 +193,21 @@ namespace idattd
         // success 'base_out' is the module's runtime base (rva = ea - base).
         const ModuleImage *image_for(ea_t ea, Position pos, ea_t &base_out);
 
+        // ---- layout --------------------------------------------------------
+        //
+        // One part of a module as mapped: its headers ("headers") or a PE
+        // section (".text"), [lo, hi) with the virtual size rounded up to
+        // the page, as the loader maps it.
+        struct Section
+        {
+            ea_t    lo = 0, hi = 0;
+            qstring name;
+        };
+        // The parts of the module whose span holds 'ea' (the load there at
+        // the playhead, else the first), in address order. Read from the
+        // recorded headers once per image; empty when they are unreadable.
+        std::vector<Section> sections_at(ea_t ea);
+
     private:
         // What is read out of one image, shared by every load of it. Offsets
         // are from the load's base (RVAs), so a lookup adds the base of the
@@ -217,6 +232,9 @@ namespace idattd
             // unavailable or a different build.
             bool        file_tried = false;
             ModuleImage file;
+            // The headers and sections, as RVAs (sections_at).
+            bool                 sections_read = false;
+            std::vector<Section> sections;
         };
         // Per entry of m_modules.
         struct LoadNames

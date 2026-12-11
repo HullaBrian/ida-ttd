@@ -25,9 +25,11 @@ namespace idattd
 
     // {"page_shift":12,"slices":256,"starts":["HI:LO",...],"end":"HI:LO",
     //  "whole":true,"can_zoom":true,
-    //  "pages":[{"page":N,"label":"ntdll","cells":[[slice,r,w,x],...]},...]}
+    //  "pages":[{"page":N,"label":"ntdll","sec":".text","cells":[[slice,r,w,x],...]},...]}
     // 'end' is where the last slice ends: the span's last position, or the
-    // recording's.
+    // recording's. 'sec' is the part of the module the page is in: a PE
+    // section, "headers", or empty (no module, or headers it cannot read);
+    // the window draws a faint line where it changes within a module.
     static qstring heat_json(TraceManager *mgr, const std::vector<HeatCell> &cells, PositionRange when)
     {
         ITraceBackend *b = mgr->backend();
@@ -49,6 +51,11 @@ namespace idattd
         j.cat_sprnt(",\"whole\":%s,\"can_zoom\":%s",
                     when.whole_trace() ? "true" : "false", b->can_window_heat() ? "true" : "false");
         j.append(",\"pages\":[");
+        // The sections of the module the last page was in: pages come in
+        // address order, so each module's headers are read once.
+        ModuleRegistry &mods = mgr->modules();
+        std::vector<ModuleRegistry::Section> secs;
+        ea_t mod_lo = BADADDR, mod_hi = BADADDR;
         for ( size_t i = 0; i < cells.size(); )
         {
             const uint64_t page = cells[i].page;
@@ -56,7 +63,24 @@ namespace idattd
                 j.append(',');
             const ea_t ea = (ea_t)(page << kHeatPageShift);
             j.cat_sprnt("{\"page\":%llu,\"label\":", (unsigned long long)page);
-            json_str(&j, mgr->modules().name_at(ea).c_str());
+            json_str(&j, mods.name_at(ea).c_str());
+            if ( mod_lo == BADADDR || ea < mod_lo || ea >= mod_hi )
+            {
+                secs.clear();
+                if ( mods.range_at(ea, mod_lo, mod_hi) )
+                    secs = mods.sections_at(ea);
+                else
+                    mod_lo = mod_hi = BADADDR;
+            }
+            const char *sec = "";
+            for ( const ModuleRegistry::Section &x : secs )
+                if ( x.lo <= ea && ea < x.hi )
+                {
+                    sec = x.name.c_str();
+                    break;
+                }
+            j.append(",\"sec\":");
+            json_str(&j, sec);
             j.append(",\"cells\":[");
             bool first = true;
             for ( ; i < cells.size() && cells[i].page == page; i++ )

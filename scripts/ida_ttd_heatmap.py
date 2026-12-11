@@ -3,8 +3,11 @@
 One row per page the recording touched, in address order; one column per
 slice of time. A cell's color is the page's access count in that slice, on a
 log scale; in "All", writes are red, reads green and executes blue, so a mix
-blends. The plugin counts (ttd("ui.heat")); a double-click travels to the
-slice and shows the page in the hex view (ttd("ui.showbytes POS EA")).
+blends. A rule separates modules (and, outside modules, runs of
+neighboring pages), and a very faint one a module's PE sections (.text,
+.data, ...); each stretch is named in the gutter where there is room. The plugin counts (ttd("ui.heat")); a
+double-click travels to the slice and shows the page in the hex view
+(ttd("ui.showbytes POS EA")).
 
 Drag across the columns, or type a start and end position, to zoom. Each
 zoom recounts that span alone (ttd("ui.heatzoom FROM TO")), so it keeps the
@@ -87,7 +90,7 @@ def show():
             self.owner = owner
             self.mode = 0
             self.rows = H["pages"]
-            self.runs = []
+            self.blocks = []
             self.image = None
             # [first slice, last slice] while a span is being dragged out.
             self.drag = None
@@ -99,14 +102,22 @@ def show():
             self.rows = rows
             self.mode = mode
             self.image = None
-            # Runs of neighbouring pages of one module: [first row, end row).
-            self.runs = []
+            # The stretches the gutter names: [first row, end row, faint].
+            # A new module starts one with a rule; so does a gap in the
+            # addresses outside every module, where each run is its own
+            # allocation. Inside a module, untouched pages leave gaps
+            # everywhere, so there only a new section starts one, with a
+            # faint rule. Counts saved by an older plugin have no "sec".
+            self.blocks = []
             for y, r in enumerate(rows):
-                if (y == 0 or r["page"] != rows[y - 1]["page"] + 1
-                        or r["label"] != rows[y - 1]["label"]):
-                    self.runs.append([y, y + 1])
+                prev = rows[y - 1] if y else None
+                if (prev is None or r["label"] != prev["label"]
+                        or (not r["label"] and r["page"] != prev["page"] + 1)):
+                    self.blocks.append([y, y + 1, False])
+                elif r.get("sec", "") != prev.get("sec", ""):
+                    self.blocks.append([y, y + 1, True])
                 else:
-                    self.runs[-1][1] = y + 1
+                    self.blocks[-1][1] = y + 1
             self.setMinimumHeight(max(len(rows) * ROW, 50))
             self.updateGeometry()
             self.update()
@@ -160,29 +171,33 @@ def show():
                 src = QtCore.QRect(0, top, H["slices"], bottom - top)
                 dst = QtCore.QRect(GUTTER, top * ROW, w, (bottom - top) * ROW)
                 p.drawImage(dst, self.image, src)
-            # A rule above each run of neighbouring pages, labeled inside when
-            # the run is tall enough (a label never crosses the next rule);
-            # shorter runs are named by the tooltip.
+            # A rule above each stretch (faint between sections of one
+            # module), and its name inside when it is tall enough: a label
+            # never reaches the next rule. Shorter ones are named by the
+            # tooltip.
             fg = self.palette().color(QtGui.QPalette.Text)
             rule = self.palette().color(QtGui.QPalette.Mid)
+            faint = QtGui.QColor(rule)
+            faint.setAlpha(70)
             font = p.font()
             font.setPointSizeF(max(font.pointSizeF() - 1.5, 6.0))
             p.setFont(font)
             text_h = QtGui.QFontMetrics(font).height()
-            for first, end in self.runs:
+            for first, end, is_faint in self.blocks:
                 if end <= top or first >= bottom:
                     continue
                 y0 = first * ROW
                 h = (end - first) * ROW
                 if first > 0:
-                    p.setPen(rule)
+                    p.setPen(faint if is_faint else rule)
                     p.drawLine(0, y0, self.width(), y0)
-                if h >= text_h + 2:
+                if h >= text_h + 3:
                     r = self.rows[first]
+                    name = " ".join(x for x in (r["label"], r.get("sec", "")) if x)
                     p.setPen(fg)
-                    p.drawText(QtCore.QRect(4, y0 + 1, GUTTER - 8, h - 1),
+                    p.drawText(QtCore.QRect(4, y0 + 2, GUTTER - 8, h - 2),
                                QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop | QtCore.Qt.TextSingleLine,
-                               "0x%X  %s" % (r["page"] << H["shift"], r["label"]))
+                               "0x%X  %s" % (r["page"] << H["shift"], name))
             # The debugger's slice: a line down its middle, dark-edged to show
             # on any cell color.
             if 0 <= self.now < H["slices"]:
@@ -242,8 +257,9 @@ def show():
                 if c[0] == s:
                     counts = c[1:]
                     break
+            where = " ".join(x for x in (r["label"], r.get("sec", "")) if x)
             tip = "0x%X%s\nslice %d of %d, %s .. %s\n%d reads, %d writes, %d executes\nDouble-click: go there%s" % (
-                r["page"] << H["shift"], ("  (" + r["label"] + ")") if r["label"] else "",
+                r["page"] << H["shift"], ("  (" + where + ")") if where else "",
                 s + 1, H["slices"], H["starts"][s], slice_end(s), counts[0], counts[1], counts[2],
                 "\nDrag across the columns: zoom in" if H["can_zoom"] else "")
             QtWidgets.QToolTip.showText(ev.globalPosition().toPoint(), tip, self)
@@ -272,7 +288,7 @@ def show():
             self.mode.addItems(MODES)
             self.mode.currentIndexChanged.connect(self.refresh)
             self.filter = QtWidgets.QLineEdit()
-            self.filter.setPlaceholderText("Filter by module or address")
+            self.filter.setPlaceholderText("Filter by module, section or address")
             self.filter.setClearButtonEnabled(True)
             self.filter.textChanged.connect(self.refresh)
             self.status = QtWidgets.QLabel()
@@ -395,7 +411,8 @@ def show():
             pages = H["pages"]
             rows = pages
             if text:
-                rows = [r for r in pages if text in r["label"].lower() or text in ("%x" % (r["page"] << H["shift"]))]
+                rows = [r for r in pages if text in r["label"].lower() or text in r.get("sec", "").lower()
+                        or text in ("%x" % (r["page"] << H["shift"]))]
             if mode != 0:
                 rows = [r for r in rows if any(c[mode] for c in r["cells"])]
             self.canvas.set_rows(rows, mode)

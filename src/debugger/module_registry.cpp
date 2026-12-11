@@ -385,6 +385,58 @@ namespace idattd
     //=======================================================================
     // Images
     //=======================================================================
+    std::vector<ModuleRegistry::Section> ModuleRegistry::sections_at(ea_t ea)
+    {
+        std::vector<Section> out;
+        const size_t si = index_at(ea);
+        if ( si == NONE )
+            return out;
+        const Span &sp = m_spans[si];
+        const size_t li = record_index(sp.base);
+        if ( li == NONE )
+            return out;
+        Image &img = image_of(li);
+        if ( !img.sections_read )
+        {
+            img.sections_read = true;
+            GuestPeInfo pe;
+            GuestRead rd = read_at_record(li);
+            if ( rd && read_guest_pe_info(rd, m_modules[li].base, &pe) )
+            {
+                const uint64_t PAGE = 0x1000;
+                auto page_up = [&](uint64_t v) { return (v + PAGE - 1) & ~(PAGE - 1); };
+                Section h;
+                h.lo   = 0;
+                h.hi   = (ea_t)page_up(pe.size_of_headers != 0 ? pe.size_of_headers : PAGE);
+                h.name = "headers";
+                img.sections.push_back(h);
+                for ( const GuestPeSection &s : pe.sections )
+                {
+                    const uint64_t vs = s.vsize != 0 ? s.vsize : s.rawsize;
+                    Section x;
+                    x.lo   = s.va;
+                    x.hi   = (ea_t)(s.va + page_up(vs));
+                    x.name = s.name;
+                    if ( x.hi > x.lo )
+                        img.sections.push_back(x);
+                }
+                std::sort(img.sections.begin(), img.sections.end(),
+                          [](const Section &a, const Section &b) { return a.lo < b.lo; });
+            }
+        }
+        const ea_t base = m_modules[li].base;
+        const ea_t end  = (ea_t)(base + m_modules[li].size);
+        for ( const Section &s : img.sections )
+        {
+            Section x = s;
+            x.lo += base;
+            x.hi = std::min<ea_t>(x.hi + base, end);
+            if ( x.lo < x.hi )
+                out.push_back(x);
+        }
+        return out;
+    }
+
     ModuleRegistry::Image &ModuleRegistry::image_of(size_t li)
     {
         LoadNames &ln = m_names[li];
