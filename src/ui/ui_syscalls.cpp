@@ -1,6 +1,7 @@
 // The recording's syscalls: the listing and the action that opens it.
 #include "ui/ui.h"
 #include "debugger/apidecode.h"
+#include "plugin/settings.h"
 
 namespace idattd
 {
@@ -26,10 +27,12 @@ namespace idattd
     // here, for every such call in one batch behind a wait box, and never
     // from get_row: IDA draws every row to sort or filter a list, and reading
     // the recording there froze the UI (a seek is ~17 ms on Microsoft TTD).
+    // Not with syscalls_decode_all off: that is for recordings too large to
+    // read every call of, registers included.
     void SyscallChooser::reset_rows()
     {
         m_decoded.resize(m_rows.size());
-        if ( m_made.current() )
+        if ( m_made.current() && settings().syscalls_decode_all )
             undecoded_syscall_arguments(m_mgr, m_rows, m_decoded, &m_args);
         else
             m_args.assign(m_rows.size(), std::nullopt);
@@ -108,7 +111,10 @@ namespace idattd
             return cbret_t(n, NOTHING_CHANGED);
         // Saved only when the decode ran to the end: a failed one leaves
         // every row blank, which would then be kept as the final answer.
-        if ( decode_syscalls(m_mgr, calls, &decoded, &cancelled) && !cancelled )
+        // With syscalls_decode_all off, saved undecoded, as asked.
+        if ( !settings().syscalls_decode_all )
+            save_syscalls(calls, decoded);
+        else if ( decode_syscalls(m_mgr, calls, &decoded, &cancelled) && !cancelled )
             save_syscalls(calls, decoded);
         restamp(std::move(calls));
         m_decoded = std::move(decoded);
@@ -141,6 +147,19 @@ namespace idattd
         {
             msg("[ida-ttd] %d syscall(s), as saved in the database; Refresh (Ctrl+U) in the list "
                 "rebuilds it.\n", (int)calls.size());
+            // Saved undecoded while syscalls_decode_all was off, and it is on
+            // now: decode them, as a fresh list would be.
+            const bool none = std::all_of(decoded.begin(), decoded.end(),
+                                          [](const qstring &d) { return d.empty(); });
+            if ( settings().syscalls_decode_all && none && !calls.empty() )
+            {
+                std::vector<qstring> now;
+                if ( decode_syscalls(mgr(), calls, &now, &cancelled) && !cancelled )
+                {
+                    decoded = std::move(now);
+                    save_syscalls(calls, decoded);
+                }
+            }
         }
         else
         {
@@ -154,13 +173,23 @@ namespace idattd
                 msg("[ida-ttd] syscalls: stopped.\n");
                 return 1;
             }
-            const bool ran = decode_syscalls(mgr(), calls, &decoded, &cancelled);
-            if ( cancelled || !ran )
-                msg("[ida-ttd] %d syscall(s); decoding their arguments %s, so they are shown "
-                    "undecoded and not saved (Ctrl+E decodes one).\n", (int)calls.size(),
-                    cancelled ? "was stopped" : "failed");
-            else
+            if ( !settings().syscalls_decode_all )
+            {
+                // Listed only: for a recording too large to decode whole.
+                msg("[ida-ttd] %d syscall(s), arguments not decoded (the syscalls_decode_all "
+                    "setting is off); Ctrl+E decodes the selected call.\n", (int)calls.size());
                 save_syscalls(calls, decoded);
+            }
+            else
+            {
+                const bool ran = decode_syscalls(mgr(), calls, &decoded, &cancelled);
+                if ( cancelled || !ran )
+                    msg("[ida-ttd] %d syscall(s); decoding their arguments %s, so they are shown "
+                        "undecoded and not saved (Ctrl+E decodes one).\n", (int)calls.size(),
+                        cancelled ? "was stopped" : "failed");
+                else
+                    save_syscalls(calls, decoded);
+            }
         }
         if ( calls.empty() )
         {

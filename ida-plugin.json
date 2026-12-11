@@ -99,6 +99,15 @@
         "documentation": "In the Memory map, color the executable regions no loaded module covers: code the program allocated or mapped itself, such as unpacked or injected code."
       },
       {
+        "key": "syscalls_decode_all",
+        "type": "boolean",
+        "required": false,
+        "default": true,
+        "prompt": false,
+        "name": "Syscalls: decode every call's arguments",
+        "documentation": "When the Syscalls list is made, decode the arguments of every call. Turn off for very large recordings: the list then opens at once, and Decode arguments (Ctrl+E) decodes the selected call."
+      },
+      {
         "key": "fork_instructions",
         "type": "string",
         "required": false,

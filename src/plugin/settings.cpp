@@ -35,7 +35,7 @@ namespace idattd
 
     // Every key, for ida_ttd_settings.dump().
     static const char ALL_KEYS[] = "replay_on_open symbol_downloads symbol_server auto_coverage auto_callsites "
-                                   "fork_instructions registry_folder diagnostics_log memmap_flag_code "
+                                   "fork_instructions registry_folder diagnostics_log memmap_flag_code syscalls_decode_all "
                                    "sogen_network sogen_checkpoint_interval sogen_record_reads "
                                    "sogen_record_writes sogen_record_executes sogen_elevated sogen_log "
                                    "sogen_emulation_root sogen_start_now";
@@ -85,6 +85,8 @@ namespace idattd
             return parse_bool(value, &s->diagnostics_log);
         if ( key == "memmap_flag_code" )
             return parse_bool(value, &s->memmap_flag_code);
+        if ( key == "syscalls_decode_all" )
+            return parse_bool(value, &s->syscalls_decode_all);
         if ( key == "symbol_server" )
         {
             if ( strncmp(value.c_str(), "https://", 8) != 0 && strncmp(value.c_str(), "http://", 7) != 0 )

@@ -31,6 +31,7 @@ namespace idattd
         bool     sogen_start_now   = true;      // new recordings start at today's date, not 1970
         bool     diagnostics_log   = true;
         bool     memmap_flag_code  = true;      // highlight executable memory outside modules
+        bool     syscalls_decode_all = true;    // decode every syscall's arguments when listing them
     };
 
     const Settings &settings();

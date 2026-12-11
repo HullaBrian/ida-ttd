@@ -255,7 +255,8 @@ namespace idattd
            .boolean("sogen_start_now", s.sogen_start_now)
            .str("sogen_emulation_root", s.sogen_emulation_root)
            .boolean("diagnostics_log", s.diagnostics_log)
-           .boolean("memmap_flag_code", s.memmap_flag_code);
+           .boolean("memmap_flag_code", s.memmap_flag_code)
+           .boolean("syscalls_decode_all", s.syscalls_decode_all);
     }
 
     // ------------------------------------------------------------------ commands
