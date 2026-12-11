@@ -243,10 +243,12 @@ by comparing MS and Sogen recordings of the same program.
   synchronous work (e.g. loading a PDB) looks like a hang instead.
 - From 9.5, Hex-Rays prints an instruction's repeatable comment in the
   pseudocode itself, wherever its own map of instructions to statements puts
-  it. The indirect-call notes are repeatable comments, so `decompiler.cpp`
+  it. Other decompiler plugins read those comments too: hrtng's automatic
+  renaming named a variable after a note. So the indirect-call notes are
+  regular comments (repeatable only beside a user's own repeatable comment,
+  which a regular one would hide; `set_ttd_note`), and `decompiler.cpp`
   appends a note only where the function's text does not already show it
-  (`notes_already_shown`). Other decompiler plugins read those comments too:
-  hrtng's automatic renaming named a variable after a note.
+  (`notes_already_shown`).
 - Shell edits: don't pass code containing backslashes (`\n` in C strings,
   Windows paths) through bash heredocs; they get mangled. Use the Edit/Write
   tools or a script file. Working copies are CRLF (`core.autocrlf=true`), and

@@ -1,6 +1,7 @@
 #include "ui/decompiler.h"
 #include "analysis/coverage.h"
 #include "analysis/callsites.h"
+#include "core/diag.h"
 
 // hexrays.hpp is the one SDK header that warns at this project's level
 // (narrowing and a signed/unsigned compare, in inline code the plugin never
@@ -146,8 +147,9 @@ namespace idattd
 
     // The text of the function's lines that show a note already, without
     // color tags, one per line. From 9.5 Hex-Rays prints a call
-    // instruction's repeatable comment itself, the annotation's note
-    // included; before, it printed none. It puts the comment wherever its own
+    // instruction's repeatable comment itself, with a note there (beside a
+    // user's repeatable comment, or from before notes moved to the regular
+    // comment); before, it printed none. It puts the comment wherever its own
     // map of instructions to statements says, which is often not a line
     // naming the call: a neighbouring statement, or a comment line of its own
     // above it. So what it shows is matched by text, over the whole function,
@@ -212,12 +214,11 @@ namespace idattd
 
             // The flag first: most anchors have no comment, and this runs
             // for every line on every repaint.
-            qstring full;
-            if ( !has_cmt(get_flags(ea)) || get_cmt(&full, ea, true) <= 0 || full.empty() )
+            if ( !has_cmt(get_flags(ea)) )
                 continue;
-            // Only the annotation's note, which follows the user's own text
-            // when the site has some.
-            qstring cmt = ttd_call_note(full);
+            // Only the annotation's note, in either comment (set_ttd_note),
+            // without the user's own text.
+            qstring cmt = ttd_call_note_at(ea);
             if ( cmt.empty() )
                 continue;
             if ( note_shown(shown, qstring(cmt.c_str(), strcspn(cmt.c_str(), "\r\n"))) )
@@ -410,10 +411,78 @@ namespace idattd
         return uncovered;
     }
 
+    // Keep the indirect-call notes out of other plugins' variable names.
+    // hrtng copies an instruction's repeatable comment into a Hex-Rays user
+    // comment on the statement, then names an assignment's unnamed sides
+    // after that comment, at every decompilation (CMAT_FINAL). The notes are
+    // regular comments now (set_ttd_note), which it does not read, but a
+    // database annotated before has them as repeatable comments, and copies
+    // hrtng already made, which would go on naming variables. Both are put
+    // right here, as the function is first built, before hrtng's passes.
+    static void keep_notes_out_of_names(cfunc_t *cf)
+    {
+        if ( cf == nullptr )
+            return;
+        // Every chunk of the function, tails included.
+        rangeset_t ranges;
+        if ( get_func_ranges_ea(&ranges, cf->entry_ea) != BADADDR )
+            for ( const range_t &r : ranges )
+                move_repeatable_ttd_notes(r.start_ea, r.end_ea);
+
+        // The copies: user comments holding a note. Hex-Rays never puts a
+        // note there itself (it prints a repeatable comment, it does not
+        // copy it), so the note's text in one came from such a plugin.
+        auto strip = [](user_cmts_t *uc) -> bool
+        {
+            bool changed = false;
+            std::vector<treeloc_t> gone;
+            for ( auto it = user_cmts_begin(uc); it != user_cmts_end(uc); it = user_cmts_next(it) )
+            {
+                citem_cmt_t &c = user_cmts_second(it);
+                if ( strstr(c.c_str(), "TTD: calls ") == nullptr )
+                    continue;
+                qstring rest = without_ttd_note(c);
+                if ( rest == c )
+                    continue;
+                if ( rest.empty() )
+                    gone.push_back(user_cmts_first(it));
+                else
+                    static_cast<qstring &>(c) = rest;
+                changed = true;
+            }
+            for ( const treeloc_t &loc : gone )
+                user_cmts_erase(uc, user_cmts_find(uc, loc));
+            return changed;
+        };
+        if ( cf->user_cmts != nullptr )
+        {
+            if ( strip(cf->user_cmts) )
+            {
+                cf->save_user_cmts();
+                diag("notes: removed copies of call notes from the user comments at %llX",
+                     (unsigned long long)cf->entry_ea);
+            }
+        }
+        else if ( user_cmts_t *uc = restore_user_cmts(cf->entry_ea) )
+        {
+            if ( strip(uc) )
+                save_user_cmts(cf->entry_ea, uc);
+            user_cmts_free(uc);
+        }
+    }
+
     static ssize_t idaapi hx_callback(void *, hexrays_event_t ev, va_list va)
     {
         switch ( ev )
         {
+            case hxe_maturity:
+            {
+                cfunc_t *cf = va_arg(va, cfunc_t *);
+                ctree_maturity_t m = va_argi(va, ctree_maturity_t);
+                if ( m == CMAT_BUILT )
+                    keep_notes_out_of_names(cf);
+                break;
+            }
             case hxe_func_printed:
                 // The text has just been generated; sv may be colored now.
                 paint(va_arg(va, cfunc_t *));

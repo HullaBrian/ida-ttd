@@ -22,7 +22,7 @@ namespace idattd
     // was set here (and its name, when CS_PNAME_TAG is set).
     static const uchar CS_PTR_TAG   = 'P';
     static const uchar CS_PNAME_TAG = 'N';  // alt <site> -> 1: the pointer was renamed too
-    // How the note an annotation adds to a site's repeatable comment begins,
+    // How the note an annotation adds to a site's comment begins,
     // so the note can be told from the user's own text there.
     static const char  CS_NOTE_PREFIX[] = "TTD: calls ";
 
@@ -365,11 +365,11 @@ namespace idattd
         return true;
     }
 
-    // The repeatable comment's own text, without the note an annotation added.
+    // A comment's own text, without the note an annotation added.
     // The note is the block starting at a line "TTD: calls" and running over
     // the indented target lines after it; everything else is the user's and
     // is kept.
-    static qstring without_ttd_note(const qstring &cmt)
+    qstring without_ttd_note(const qstring &cmt)
     {
         qstring out;
         bool in_note = false;
@@ -424,22 +424,73 @@ namespace idattd
         return out;
     }
 
-    // Put the annotation's note on 'site' after the user's own repeatable
-    // comment, replacing a note an earlier annotation left. An empty 'note'
-    // removes it and leaves the user's text alone.
+    qstring ttd_call_note_at(ea_t site)
+    {
+        qstring cmt, note;
+        if ( get_cmt(&cmt, site, false) > 0 )
+            note = ttd_call_note(cmt);
+        if ( note.empty() && get_cmt(&cmt, site, true) > 0 )
+            note = ttd_call_note(cmt);
+        return note;
+    }
+
+    // Put the annotation's note on 'site', replacing a note an earlier
+    // annotation left in either comment. An empty 'note' removes it; the
+    // user's own text in either comment stays.
+    //
+    // In the regular comment, not the repeatable one: from IDA 9.5, Hex-Rays
+    // copies a repeatable comment into the pseudocode, and hrtng's automatic
+    // renaming then named the call's result, and the pointer it was loaded
+    // from, after the note ("TTD: calls KERNEL32!GetFileAttributesA_0 (...)").
+    // hrtng reads repeatable comments only; decompiler.cpp paints the note
+    // itself. Except where the user has a repeatable comment and no regular
+    // one: the disassembly shows only the regular comment of an instruction
+    // that has both, so a note there would hide the user's. The note then
+    // follows the user's text, which hrtng would name things after anyway.
     static void set_ttd_note(ea_t site, const qstring &note)
     {
-        qstring cur;
-        get_cmt(&cur, site, true);
-        qstring cmt = without_ttd_note(cur);
+        qstring rpt, reg;
+        get_cmt(&rpt, site, true);
+        get_cmt(&reg, site, false);
+        qstring new_rpt = without_ttd_note(rpt);
+        qstring new_reg = without_ttd_note(reg);
         if ( !note.empty() )
         {
-            if ( !cmt.empty() )
-                cmt.append('\n');
-            cmt.append(note);
+            qstring &into = !new_rpt.empty() && new_reg.empty() ? new_rpt : new_reg;
+            if ( !into.empty() )
+                into.append('\n');
+            into.append(note);
         }
-        if ( cmt != cur )
-            set_cmt(site, cmt.c_str(), true);
+        if ( new_rpt != rpt )
+            set_cmt(site, new_rpt.c_str(), true);
+        if ( new_reg != reg )
+            set_cmt(site, new_reg.c_str(), false);
+    }
+
+    bool move_repeatable_ttd_notes(ea_t lo, ea_t hi)
+    {
+        netnode nn(CS_NODE);
+        if ( nn == BADNODE || lo >= hi )
+            return false;
+        bool moved = false;
+        nodeidx_t i = nn.altval((nodeidx_t)lo, CS_SITE_TAG) != 0 ? (nodeidx_t)lo
+                                                                  : nn.altnext((nodeidx_t)lo, CS_SITE_TAG);
+        for ( ; i != BADNODE && (ea_t)i < hi; i = nn.altnext(i, CS_SITE_TAG) )
+        {
+            qstring rpt;
+            if ( get_cmt(&rpt, (ea_t)i, true) <= 0 )
+                continue;
+            qstring note = ttd_call_note(rpt);
+            if ( note.empty() )
+                continue;
+            // Rewritten where set_ttd_note puts it now (which leaves it
+            // where it is beside a user's own repeatable comment).
+            set_ttd_note((ea_t)i, note);
+            qstring after;
+            get_cmt(&after, (ea_t)i, true);
+            moved |= after != rpt;
+        }
+        return moved;
     }
 
     // Global function pointer -> the targets reached through it.

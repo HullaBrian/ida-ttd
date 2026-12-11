@@ -19,7 +19,7 @@ namespace idattd
     };
 
     // Replay the recording, see where each indirect call went, and write it
-    // into the database: a repeatable comment naming the targets (all of them
+    // into the database: a comment naming the targets (all of them
     // for a site with several) and a code cross-reference to each, so the call
     // is no longer a dead end in the graph and xref list.
     //
@@ -37,11 +37,20 @@ namespace idattd
                                  const std::vector<std::pair<ea_t, ea_t>> &ranges,
                                  CallSiteResult *out);
 
-    // The note an annotation put in a repeatable comment ("TTD: calls ...",
-    // with its indented target lines), wherever it sits in the comment: it
-    // follows the user's own text when there is some. Empty when there is
-    // none.
+    // The note an annotation put in a comment ("TTD: calls ...", with its
+    // indented target lines), wherever it sits in the comment: it follows the
+    // user's own text when there is some. Empty when there is none.
     qstring ttd_call_note(const qstring &cmt);
+    // The note at 'site': in its regular comment, or its repeatable one
+    // (where the user has a repeatable comment of their own, and in
+    // databases annotated before notes moved out of it).
+    qstring ttd_call_note_at(ea_t site);
+    // 'cmt' without the note: the user's own text in it.
+    qstring without_ttd_note(const qstring &cmt);
+    // Move the notes of the annotated sites in [lo, hi) out of their
+    // repeatable comments, where databases annotated before 2026-12-11 have
+    // them (see set_ttd_note). True when one moved.
+    bool move_repeatable_ttd_notes(ea_t lo, ea_t hi);
 
     // Remove the comments, cross-references and types a previous run wrote.
     size_t clear_indirect_call_annotations();

@@ -269,12 +269,12 @@ namespace idattd
         CallSiteResult r;
         if ( !annotate_indirect_calls(&mgr(), { { lo, hi } }, &r) )
             fail("the call site sweep did not run: %s", r.error.c_str());
-        // What it wrote: the repeatable comment at each annotated site.
+        // What it wrote: the note at each annotated site.
         JArr arr;
         for ( ea_t ea = lo; ea < hi && ea != BADADDR && arr.size() < 64; ea = next_head(ea, hi) )
         {
-            qstring cmt;
-            if ( get_cmt(&cmt, ea, true) > 0 && strncmp(cmt.c_str(), "TTD:", 4) == 0 )
+            qstring cmt = ttd_call_note_at(ea);
+            if ( !cmt.empty() )
             {
                 JObj o;
                 o.hex("site", ea).str("comment", cmt);
