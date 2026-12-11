@@ -42,6 +42,8 @@ namespace idattd
         bool     str(qstring *out);
 
         bool ok() const { return m_ok; }
+        // Every byte read: for a blob that may carry an optional trailer.
+        bool at_end() const { return m_off >= m_n; }
 
     private:
         bool have(size_t k);

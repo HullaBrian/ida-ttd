@@ -14,10 +14,15 @@ namespace idattd
         qstring  changes;       // what was changed there, in words
         uint64_t instructions = 0;
         uint64_t time = 0;      // when it was recorded (qtime64)
+        // The database's folder when path and parent were right; empty in
+        // records from before it was kept. See relocate_path.
+        qstring  base_dir;
     };
 
     // The stored records. 'ok' (may be null) is false when a list exists but
-    // could not be read in full; what could be read is returned.
+    // could not be read in full; what could be read is returned. Forks (and
+    // parents) no longer at their paths but found where they were relative
+    // to the database (relocate_path) come back at their new paths.
     std::vector<ForkRecord> load_fork_records(bool *ok);
     // Add one, replacing a record of the same path (a fork recorded again over
     // the same file). Neither this nor remove_fork_record overwrites an

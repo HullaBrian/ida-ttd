@@ -1,5 +1,6 @@
 #include "analysis/fork_registry.h"
 #include "common/dbstore.h"
+#include "common/trace_link.h"
 
 namespace idattd
 {
@@ -8,6 +9,11 @@ namespace idattd
     static const uint32_t FR_MAGIC   = 0x4B524F46;  // 'FORK'
     static const uint32_t FR_VERSION = 1;
     static const uint32_t FR_MAX     = 10000;
+    // After the records, a trailer with each one's base_dir, in order. A
+    // trailer rather than a version bump: earlier builds stop reading after
+    // the records, so they still read the list (and drop the trailer when
+    // they write it, which only loses the relocation of those records).
+    static const uint32_t FR_BASES   = 0x45534142;  // 'BASE'
 
     std::vector<ForkRecord> load_fork_records(bool *ok)
     {
@@ -52,6 +58,39 @@ namespace idattd
             }
             out.push_back(std::move(f));
         }
+        if ( r.ok() && !r.at_end() && r.u32() == FR_BASES && r.u32() == out.size() )
+        {
+            std::vector<qstring> bases(out.size());
+            for ( qstring &b : bases )
+                r.str(&b);
+            if ( r.ok() )
+                for ( size_t i = 0; i < out.size(); i++ )
+                    out[i].base_dir = std::move(bases[i]);
+        }
+
+        // Moved or shared with the database: each record (the fork and its
+        // parent) found where it was relative to the database is returned at
+        // its new path, and from where the database is now. Written back
+        // with the next change to the list.
+        const qstring here = database_dir();
+        for ( ForkRecord &f : out )
+        {
+            qstring moved;
+            bool any = false;
+            if ( relocate_path(f.path, f.base_dir, &moved) )
+            {
+                f.path = moved;
+                any = true;
+            }
+            if ( relocate_path(f.parent, f.base_dir, &moved) )
+            {
+                f.parent = moved;
+                any = true;
+            }
+            // A path right as stored, or followed here: from 'here' now.
+            if ( any || (f.base_dir.empty() && qfileexist(f.path.c_str())) )
+                f.base_dir = here;
+        }
         return out;
     }
 
@@ -79,6 +118,10 @@ namespace idattd
             w.u64(f.instructions);
             w.u64(f.time);
         }
+        w.u32(FR_BASES);
+        w.u32((uint32_t)(v.size() - first));
+        for ( size_t i = first; i < v.size(); i++ )
+            w.str(v[i].base_dir);
         node.put(FR_TAG, FR_MAGIC, FR_VERSION, w, 0);
     }
 
@@ -114,6 +157,8 @@ namespace idattd
                                [&](const ForkRecord &f) { return same_trace_path(f.path, r.path); }),
                 v.end());
         v.push_back(r);
+        if ( v.back().base_dir.empty() )
+            v.back().base_dir = database_dir();
         save_fork_records(v);
     }
 
