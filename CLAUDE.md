@@ -180,6 +180,14 @@ builds everything including the Sogen backend at `msbuild/sogen.pin`, runs
 `hcli plugin lint` on the zip and attaches `ida-ttd.zip`, `ttd-loader.dll`
 and `ida-ttd-sogen-source.tar.gz` to the release. Hex-Rays' plugin repository
 indexes public GitHub repositories' releases daily; there is no submission.
+The `v1.0.0` tag push started no run (GitHub recorded no event for it; no
+cause found), so check `gh run list --workflow release.yml` after pushing
+a tag, and if nothing started, run it on the tag by hand:
+`gh workflow run release.yml --ref vX.Y.Z` (the tag-only steps see the tag
+either way). Sogen's libraries are cached per pin and workflow file, and
+GitHub drops a cache unused for 7 days, so most releases rebuild them
+(about 8 minutes; the whole run about 20). `hcli plugin lint` warns "not
+declared as a component" on every suite; that one is expected.
 
 ## Testing
 

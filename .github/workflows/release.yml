@@ -15,7 +15,7 @@ jobs:
 
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -32,10 +32,10 @@ jobs:
           }
 
       - name: Set up MSBuild
-        uses: microsoft/setup-msbuild@v2
+        uses: microsoft/setup-msbuild@v3
 
       - name: Set up NuGet
-        uses: NuGet/setup-nuget@v2
+        uses: NuGet/setup-nuget@v4
 
       - name: Restore the TTD Replay SDK
         run: nuget install msbuild\packages.config -OutputDirectory packages
@@ -63,7 +63,7 @@ jobs:
         run: git config --global core.longpaths true
 
       - name: Check out Sogen
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ steps.pin.outputs.repo }}
           ref: ${{ steps.pin.outputs.commit }}
@@ -72,23 +72,28 @@ jobs:
 
       - name: Cache Sogen's libraries
         id: sogen-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: sogen-build/artifacts
           key: sogen-${{ steps.pin.outputs.commit }}-${{ hashFiles('.github/workflows/release.yml') }}
 
-      - name: Set up the MSVC environment
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-
       # Both targets, always: the backend links windows-ttd.lib and
       # windows-emulator.lib too, and a stale one with new headers reads
-      # every register as zero.
+      # every register as zero. CMake's Ninja build runs the compiler
+      # directly, so it needs vcvars64.bat's environment, set here the way
+      # scripts/sogen_build.ps1 does (ilammy/msvc-dev-cmd, which did it
+      # before, still runs on Node.js 20, which GitHub is retiring).
       - name: Build Sogen
         if: steps.sogen-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "no Visual Studio with the C++ x64 tools was found" }
+          $env:PATH = (Split-Path -Parent $vswhere) + ';' + $env:PATH
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
+          }
           python -m pip install --quiet ninja
           cmake -S sogen -B sogen-build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo `
             -DSOGEN_BUILD_STATIC=ON -DSOGEN_BUILD_TOOLS=OFF -DSOGEN_ENABLE_PYTHON_BINDINGS=OFF `
@@ -140,7 +145,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $out -match '(?m)^\s*Error') { throw "hcli plugin lint found errors" }
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ida-ttd-windows-x86_64
           path: |
