@@ -44,6 +44,7 @@ namespace idattd
         m_icons[ICO_FUNCTION]        = svg(icons_function_svg,        sizeof(icons_function_svg) - 1);
         m_icons[ICO_CALL_TREE]       = svg(icons_call_tree_svg,       sizeof(icons_call_tree_svg) - 1);
         m_icons[ICO_MEMORY]          = svg(icons_memory_svg,          sizeof(icons_memory_svg) - 1);
+        m_icons[ICO_SEARCH]          = svg(icons_search_svg,          sizeof(icons_search_svg) - 1);
         m_icons[ICO_SYSCALLS]        = svg(icons_syscalls_svg,        sizeof(icons_syscalls_svg) - 1);
         m_icons[ICO_ORIGIN]          = svg(icons_origin_svg,          sizeof(icons_origin_svg) - 1);
         m_icons[ICO_HANDLES]         = svg(icons_handles_svg,         sizeof(icons_handles_svg) - 1);
@@ -109,6 +110,9 @@ namespace idattd
             { actions::MEM_SEARCH, "Find memory accesses...", &m_memSearch, "Ctrl+Shift+M",
               "Find memory accesses: every read, write or execute of an address",
               m_icons[ICO_MEMORY], ITEM, MENU },
+            { actions::BYTE_SEARCH, "Find bytes...", &m_byteSearch, nullptr,
+              "Find bytes: every address a series of bytes or a text appeared at, and when",
+              m_icons[ICO_SEARCH], ITEM, MENU },
             { actions::ORIGIN_GRAPH, "Where did this value come from?...", &m_originGraph, "Ctrl+Shift+W",
               "Where did this value come from: a graph of every chain back to its constants, syscalls and inputs",
               m_icons[ICO_ORIGIN], ITEM, MENU },

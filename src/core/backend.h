@@ -308,6 +308,29 @@ namespace idattd
         qstring  preview;
     };
 
+    // A byte search (ittd_byte_search): what to look for and how closely.
+    struct ByteSearchRequest
+    {
+        std::vector<uint8_t> pattern;
+        std::vector<uint8_t> mask;              // 0xFF must match, 0 any; empty: all must
+        uint32_t checks_per_page = 256;         // 0: after every write
+        uint32_t flags = 0;                     // ITTD_BSEARCH_*
+        uint64_t max_hits = 100000;
+        PositionRange when;
+        std::vector<std::pair<ea_t, ea_t>> skip;  // [lo, hi), sorted: writes there are left out
+    };
+
+    // An address the pattern appeared at (ittd_byte_hit).
+    struct ByteHit
+    {
+        ea_t     address   = BADADDR;
+        Position first;                         // where it was first seen there
+        ea_t     writer_ip = BADADDR;           // the write it was found after, if any
+        uint32_t flags     = 0;                 // ITTD_BSEARCH_FOUND_*
+        // The bytes that matched when first seen, at most 32 of them.
+        std::vector<uint8_t> match;
+    };
+
     // Why a replay was refused before it ran, when the user can fix it.
     enum class ReplayBlock
     {
@@ -659,6 +682,15 @@ namespace idattd
                                           std::vector<BufferHit> *out, ProgressSink *progress)
         {
             qnotused(settings); qnotused(out); qnotused(progress);
+            return QueryResult{};
+        }
+
+        // Every address the pattern appeared at, sorted by address: a replay
+        // of the recording's writes. Optional (ran == false without it).
+        virtual QueryResult query_byte_search(const ByteSearchRequest &req,
+                                              std::vector<ByteHit> *out, ProgressSink *progress)
+        {
+            qnotused(req); qnotused(out); qnotused(progress);
             return QueryResult{};
         }
 

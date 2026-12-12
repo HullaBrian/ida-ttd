@@ -7,6 +7,7 @@
 #include "backend-sogen/sogen_state.h"
 
 #include <common/write_scans.h>
+#include <common/byte_search.h>
 
 #include <windows_emulator.hpp>
 #include <ttd_session.hpp>
@@ -619,6 +620,133 @@ namespace idattd::sogen
             for ( const FoundBuffer<uint64_t> &r : buffers.results )
                 buffers_out->push_back(buffer_hit(r.address, r.size, r.first, r.last, r.writer_ip, r.writes,
                                                   r.kind, r.preview));
+    }
+
+    // The byte search (common/byte_search.h) over the recorded writes, in
+    // one pass, as scan_recorded_writes reads them: the shadow gives the
+    // bytes around each write as memory then held them. The program's writes
+    // are checked as the search's settings say; what the system wrote (Sogen
+    // records it as host writes) and memory at the start are searched whole.
+    std::vector<ittd_byte_hit> byte_search_recorded(const std::filesystem::path &path,
+                                                    const ittd_byte_search &req,
+                                                    const ittd_progress *progress, bool *cut)
+    {
+        std::unique_ptr<ttd::trace> own = open_forward_trace(path);
+        ttd::trace &t = *own;
+        if ( !scans_from_recording(t) )
+            throw std::runtime_error("this recording has no write data to search (record it with access "
+                                     "recording, as the strings and buffers listings need)");
+        std::unique_ptr<ttd::trace> mem_trace = open_forward_trace(path);
+        ShadowMemory shadow(*mem_trace);
+
+        bytesearch::Pattern pat;
+        pat.bytes.assign(req.pattern, req.pattern + req.length);
+        if ( req.mask != nullptr )
+            pat.mask.assign(req.mask, req.mask + req.length);
+        else
+            pat.mask.assign(req.length, 0xFF);
+        if ( pat.anchor() >= pat.size() )
+            throw std::runtime_error("the pattern has no byte that must match");
+        bytesearch::Settings set;
+        set.checks_per_page = req.checks_per_page;
+        if ( req.max_hits != 0 )
+            set.max_hits = (size_t)req.max_hits;
+        // Positions are kept as the step after which a hit was seen.
+        bytesearch::Search<uint64_t> search(pat, set);
+
+        uint64_t s0 = 0, s1 = 0;
+        step_range(t, req.when, &s0, &s1);
+        const uint64_t start = t.start_position();
+        const bool want_system  = (req.flags & ITTD_BSEARCH_SKIP_SYSTEM) == 0;
+        const bool want_initial = (req.flags & ITTD_BSEARCH_SKIP_INITIAL) == 0;
+        std::vector<std::pair<uint64_t, uint64_t>> skip;
+        for ( size_t i = 0; req.skip != nullptr && i < req.skip_count; i++ )
+            skip.emplace_back(req.skip[i].start, req.skip[i].end);
+        auto skipped = [&](uint64_t lo, uint64_t hi)
+        {
+            auto it = std::upper_bound(skip.begin(), skip.end(), std::make_pair(lo, UINT64_MAX));
+            return it != skip.begin() && hi <= std::prev(it)->second;
+        };
+
+        // ---- what memory held at the start --------------------------------------
+        const ttd::operation_control ctl = control(progress);
+        if ( want_initial && s0 <= start + 1 && t.has_memory_regions() )
+        {
+            for ( const ttd::memory_region &r : t.memory_regions().regions )
+            {
+                if ( r.event_number != 0 || r.step != start )
+                    continue;                           // a change, not the start map
+                static const uint32_t MEM_COMMIT_ = 0x1000;
+                if ( r.state != MEM_COMMIT_ || r.kind == 5 || r.kind == 6 )
+                    continue;                           // MMIO, host-reserved
+                for ( uint64_t off = 0; off < r.size; off += scans::kScanChunk )
+                {
+                    ctl.check();
+                    const uint64_t e = std::min<uint64_t>(r.size, off + scans::kScanChunk + pat.size() - 1);
+                    search.search_range(r.address + off, r.address + e, start, bytesearch::kFoundStart,
+                                        [&](uint64_t a, size_t n, uint8_t *out) { return shadow.read(a, n, out, start); });
+                }
+            }
+        }
+
+        // ---- the writes, in order ----------------------------------------------
+        const std::span<const ttd::mapping_change> maps =
+            t.has_mapping_changes() ? t.mapping_changes() : std::span<const ttd::mapping_change>();
+        size_t next_map = 0;
+        const uint64_t kinds = (uint64_t)ttd::access_kind::write | (uint64_t)ttd::access_kind::host_write;
+        const uint64_t total_events = std::max<uint64_t>(t.metadata().event_count, 1);
+        ttd::event_reader reader(t, 0);
+        uint64_t seen = 0;
+        while ( std::optional<ttd::access_event> ev = reader.next(kinds) )
+        {
+            const uint64_t number = reader.last_number();
+            if ( (++seen & 0xFFFF) == 0 )
+                ctl.report(number, total_events);
+            while ( next_map < maps.size() && maps[next_map].event_number <= number )
+            {
+                const ttd::mapping_change &m = maps[next_map++];
+                shadow.drop(m.address, m.size);
+                search.unmapped(m.address, m.size);
+            }
+            if ( ev->step > s1 )
+                break;
+            if ( ev->size == 0 )
+                continue;
+            std::vector<std::byte> data = t.access_data(*ev);
+            if ( data.size() != ev->size )
+                continue;
+            shadow.apply(ev->address, reinterpret_cast<const uint8_t *>(data.data()), data.size());
+            if ( ev->step < s0 || skipped(ev->address, ev->address + ev->size) )
+                continue;
+            const uint64_t read_at = ev->step;
+            auto read = [&](uint64_t a, size_t n, uint8_t *out) { return shadow.read(a, n, out, read_at); };
+            if ( ev->kind == ttd::access_kind::write )
+                search.wrote(ev->address, data.size(), ev->step + 1, ev->ip, read);
+            else if ( want_system )
+            {
+                const uint64_t reach = pat.size() - 1;
+                search.search_range(ev->address > reach ? ev->address - reach : 0,
+                                    ev->address + ev->size + reach, ev->step + 1, bytesearch::kFoundSystem, read);
+            }
+        }
+        const uint64_t end = std::min(s1, last_position(t));
+        search.finish(end + 1, [&](uint64_t a, size_t n, uint8_t *out) { return shadow.read(a, n, out, end); });
+
+        *cut = search.truncated;
+        std::vector<ittd_byte_hit> v;
+        v.reserve(search.hits.size());
+        for ( const auto &[a, h] : search.hits )
+        {
+            ittd_byte_hit x{};
+            x.address   = a;
+            x.first     = appeared_at(t, h.first);
+            x.writer_ip = h.writer_ip != 0 ? h.writer_ip : ITTD_BADADDR;
+            x.flags     = h.flags;
+            x.match_length = (uint32_t)std::min(pat.size(), sizeof(x.match));
+            memcpy(x.match, h.match, x.match_length);
+            v.push_back(x);
+        }
+        return v;
     }
 
     // What a replay scan's answer depends on besides the recording.

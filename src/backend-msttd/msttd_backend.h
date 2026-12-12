@@ -73,6 +73,8 @@ namespace idattd
                                   std::vector<StringHit> *out, ProgressSink *progress) override;
         QueryResult query_buffers(const ReplaySettings &settings, std::vector<BufferHit> *out,
                                   ProgressSink *progress) override;
+        QueryResult query_byte_search(const ByteSearchRequest &req, std::vector<ByteHit> *out,
+                                      ProgressSink *progress) override;
         // From the syscall census where it has them, else by seeking.
         QueryResult registers_at(const std::vector<Position> &positions, std::vector<ittd_regs> *out,
                                  ProgressSink *progress) override;

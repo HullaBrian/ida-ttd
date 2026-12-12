@@ -108,9 +108,10 @@ extern "C" {
  * for a cancelled prefix, which the core still reads correctly), so that
  * backends built for 4, which check for 4 exactly, keep loading.
  * 5 (additive): ittd_mapping_change.syscall (was 'reserved', always 0) and
- * the ITTD_MAPCALL_* values.
+ * the ITTD_MAPCALL_* values. 6 (additive): query_byte_search, with
+ * ittd_byte_search and ittd_byte_hit.
  */
-#define ITTD_ABI_VERSION 5u
+#define ITTD_ABI_VERSION 6u
 #define ITTD_ABI_LAYOUT  4u
 
 #define ITTD_BADADDR 0xFFFFFFFFFFFFFFFFull
@@ -768,6 +769,60 @@ typedef struct ittd_buffer_hit
     char          preview[ITTD_NAME_MAX];
 } ittd_buffer_hit;
 
+/* A byte search (query_byte_search): every address where 'pattern' appeared
+ * in memory, as the recording's writes changed it. 'mask' (NULL: every byte
+ * must match) has 0xFF where a byte must match and 0 for a wildcard; at least
+ * one byte must match.
+ *
+ * The bytes around each write are checked as memory then held them. A page is
+ * checked after every write until it has been checked 'checks_per_page'
+ * times; from then on the interval between its checks doubles each time it
+ * has been checked that many times again (0: every write, always). So memory
+ * written rarely is searched exactly and only the busiest pages are sampled:
+ * what such a page held only between two of its checks can be missed. */
+#define ITTD_BSEARCH_SKIP_SYSTEM  0x1u   /* leave out data the system wrote (on
+                                            Microsoft TTD, read afterwards at each
+                                            place the program read it: slower) */
+#define ITTD_BSEARCH_SKIP_INITIAL 0x2u   /* leave out what memory held before the
+                                            writes: module images as loaded, or
+                                            the recording's starting memory */
+#define ITTD_BSEARCH_REREAD       0x4u   /* also what the system wrote that the program
+                                            wrote over before reading on (Microsoft
+                                            TTD: a seek each, much slower) */
+
+#define ITTD_BSEARCH_FOUND_SYSTEM 0x1u   /* in data the system wrote */
+#define ITTD_BSEARCH_FOUND_IMAGE  0x2u   /* in a module's image as it was loaded */
+#define ITTD_BSEARCH_FOUND_START  0x4u   /* in memory as the recording began */
+
+typedef struct ittd_byte_search
+{
+    uint32_t             size;              /* sizeof(ittd_byte_search) */
+    uint32_t             length;            /* bytes in 'pattern', 1..256 */
+    const uint8_t       *pattern;
+    const uint8_t       *mask;
+    uint32_t             checks_per_page;
+    uint32_t             flags;             /* ITTD_BSEARCH_* */
+    uint64_t             max_hits;          /* addresses kept; 0: the backend's default */
+    ittd_position_range  when;              /* writes outside it are left out */
+    const ittd_range    *skip;              /* writes inside these, sorted, are left out */
+    size_t               skip_count;        /* (the core passes thread stacks here) */
+} ittd_byte_search;
+
+typedef struct ittd_byte_hit
+{
+    uint64_t      address;
+    ittd_position first;                    /* where it was first seen there */
+    uint64_t      writer_ip;                /* the instruction it was found after a write
+                                               of, or ITTD_BADADDR */
+    uint32_t      flags;                    /* ITTD_BSEARCH_FOUND_*, of every sighting */
+    uint32_t      match_length;             /* bytes in 'match': the pattern's length, at
+                                               most ITTD_BSEARCH_MATCH_MAX */
+    uint8_t       match[32];                /* the bytes that matched there when first
+                                               seen (they differ where the pattern has
+                                               wildcards) */
+} ittd_byte_hit;
+#define ITTD_BSEARCH_MATCH_MAX 32u
+
 /* ------------------------------------------------------- progress and stop */
 
 /*
@@ -1249,6 +1304,15 @@ typedef struct ittd_backend_api
      * NULL. */
     int (*record_program)(const ittd_record_request *req, const ittd_fork_settings *settings,
                           const ittd_progress *progress, uint64_t *out_instructions);
+
+    /* ---- byte search (ABI 6) ------------------------------------------- */
+
+    /* Every address 'req->pattern' appeared at (ittd_byte_search), with where
+     * it was first seen, sorted by address. A replay of the recording's
+     * writes, kept per request so the fill call costs nothing. Optional. */
+    int (*query_byte_search)(ittd_backend *b, const ittd_byte_search *req,
+                             ittd_byte_hit *buf, size_t cap, size_t *out_count,
+                             int *out_truncated, const ittd_progress *progress);
 } ittd_backend_api;
 
 /* query_register_change: xmm registers follow the general-purpose ones. */

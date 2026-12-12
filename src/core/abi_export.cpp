@@ -832,6 +832,36 @@ namespace idattd
         });
     }
 
+    static int x_query_byte_search(ittd_backend *hb, const ittd_byte_search *req,
+                                   ittd_byte_hit *buf, size_t cap, size_t *out_count,
+                                   int *out_truncated, const ittd_progress *progress)
+    {
+        ExportedBackend *h = B(hb);
+        ByteSearchRequest r;
+        if ( h == nullptr || req == nullptr || !from_abi(*req, &r) )
+            return ITTD_E_BAD_ARG;
+        return guarded(h, [&]()
+        {
+            // Everything the answer depends on.
+            Key k("bytes");
+            k.add(r.checks_per_page).add(r.flags).add(r.max_hits).add(req->when);
+            k.add((uint32_t)r.pattern.size()).add_bytes(r.pattern.data(), r.pattern.size());
+            k.add_bytes(r.mask.data(), r.mask.size());
+            k.add(r.skip.size());
+            if ( !r.skip.empty() )
+                k.add_bytes(r.skip.data(), r.skip.size() * sizeof(r.skip[0]));
+            return answer<ittd_byte_hit>(h, k.s, buf, cap, out_count, out_truncated,
+                                         [&](std::vector<ittd_byte_hit> *out)
+            {
+                std::vector<ByteHit> v;
+                AbiSink sink(progress);
+                QueryResult qr = h->b->query_byte_search(r, &v, &sink);
+                append_abi(v, out);
+                return qr;
+            });
+        });
+    }
+
     static int x_query_self_modifying(ittd_backend *hb, ittd_selfmod *buf, size_t cap,
                                       size_t *out_count, int *out_truncated,
                                       const ittd_progress *progress)
@@ -1258,6 +1288,7 @@ namespace idattd
         a.query_self_modifying  = x_query_self_modifying;
         a.query_strings         = x_query_strings;
         a.query_buffers         = x_query_buffers;
+        a.query_byte_search     = x_query_byte_search;
         a.query_register_change = x_query_register_change;
         a.query_access_heat     = x_query_access_heat;
         a.heat_slice_position   = x_heat_slice_position;

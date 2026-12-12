@@ -512,6 +512,69 @@ namespace idattd
         return h;
     }
 
+    inline ittd_byte_hit to_abi(const ByteHit &e)
+    {
+        ittd_byte_hit x{};
+        x.address   = (uint64_t)e.address;
+        x.first     = to_abi(e.first);
+        x.writer_ip = (uint64_t)e.writer_ip;
+        x.flags     = e.flags;
+        x.match_length = (uint32_t)std::min<size_t>(e.match.size(), sizeof(x.match));
+        if ( x.match_length != 0 )
+            memcpy(x.match, e.match.data(), x.match_length);
+        return x;
+    }
+    inline ByteHit from_abi(const ittd_byte_hit &x)
+    {
+        ByteHit h;
+        h.address   = (ea_t)x.address;
+        h.first     = from_abi(x.first);
+        h.writer_ip = (ea_t)x.writer_ip;
+        h.flags     = x.flags;
+        h.match.assign(x.match, x.match + std::min<size_t>(x.match_length, sizeof(x.match)));
+        return h;
+    }
+
+    // A byte search request, both ways. The ABI struct points into 'skip',
+    // which must outlive it.
+    inline ittd_byte_search to_abi(const ByteSearchRequest &r, std::vector<ittd_range> *skip)
+    {
+        skip->clear();
+        for ( const auto &[lo, hi] : r.skip )
+            skip->push_back(ittd_range{ (uint64_t)lo, (uint64_t)hi });
+        ittd_byte_search x{};
+        x.size            = sizeof(x);
+        x.length          = (uint32_t)r.pattern.size();
+        x.pattern         = r.pattern.data();
+        x.mask            = r.mask.empty() ? nullptr : r.mask.data();
+        x.checks_per_page = r.checks_per_page;
+        x.flags           = r.flags;
+        x.max_hits        = r.max_hits;
+        x.when            = to_abi(r.when);
+        x.skip            = skip->empty() ? nullptr : skip->data();
+        x.skip_count      = skip->size();
+        return x;
+    }
+    // False when the struct is too small or the pattern unusable.
+    inline bool from_abi(const ittd_byte_search &x, ByteSearchRequest *r)
+    {
+        if ( x.size < sizeof(ittd_byte_search) || x.pattern == nullptr || x.length == 0 || x.length > 256 )
+            return false;
+        r->pattern.assign(x.pattern, x.pattern + x.length);
+        if ( x.mask != nullptr )
+            r->mask.assign(x.mask, x.mask + x.length);
+        else
+            r->mask.assign(x.length, 0xFF);
+        r->checks_per_page = x.checks_per_page;
+        r->flags           = x.flags;
+        r->max_hits        = x.max_hits;
+        r->when            = from_abi(x.when);
+        r->skip.clear();
+        for ( size_t i = 0; x.skip != nullptr && i < x.skip_count; i++ )
+            r->skip.emplace_back((ea_t)x.skip[i].start, (ea_t)x.skip[i].end);
+        return true;
+    }
+
     inline ittd_selfmod to_abi(const SelfModHit &e)
     {
         ittd_selfmod x{};

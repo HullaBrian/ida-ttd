@@ -5,6 +5,7 @@
 #include "analysis/tracer.h"
 #include "analysis/bookmarks.h"
 #include "analysis/memsearch.h"
+#include "analysis/byte_search.h"
 #include "analysis/memmap.h"
 #include "analysis/address_space.h"
 #include "analysis/origin.h"
@@ -288,6 +289,24 @@ namespace idattd
         cbret_t idaapi enter(size_t n) override;
     };
 
+    // Where a series of bytes appeared (Find bytes). Enter time-travels to
+    // where it was first seen and shows it in the hex view.
+    class ByteHitChooser : public ListingChooser<ByteHit>
+    {
+    public:
+        ByteHitChooser(TraceManager *mgr, const qstring &what, size_t pattern_len, std::vector<ByteHit> &&hits);
+
+        void    idaapi get_row(qstrvec_t *cols, int *icon, chooser_item_attrs_t *attrs, size_t n) const override;
+        ea_t    idaapi get_ea(size_t n) const override;
+        cbret_t idaapi enter(size_t n) override;
+        cbret_t idaapi del(size_t n) override { return erase_row(n); }
+
+    private:
+        Position position_of(const ByteHit &r) const override { return r.first; }
+
+        size_t m_patternLen;            // the pattern's bytes; a hit keeps at most 32
+    };
+
     // Buffers recovered by replaying the recording. Enter time-travels to the
     // last write, where the buffer is complete.
     class BuffersChooser : public ListingChooser<BufferHit>
@@ -549,6 +568,10 @@ namespace idattd
         action_state_t idaapi update(action_update_ctx_t *) override { return access_queries_state(); }
     };
 
+    // Find every place a series of bytes appeared in memory.
+    struct ByteSearchHandler : public TtdAction
+    { int idaapi activate(action_activation_ctx_t *) override; };
+
     // The self-modifying code listing. Enabled only for a backend that can
     // look for it.
     struct SelfModHandler : public TtdAction
@@ -690,6 +713,7 @@ namespace idattd
         constexpr const char *COVERAGE      = "idattd:coverage";
         constexpr const char *COVERAGE_CLR  = "idattd:coverage_clear";
         constexpr const char *MEM_SEARCH    = "idattd:mem_search";
+        constexpr const char *BYTE_SEARCH   = "idattd:byte_search";
         constexpr const char *SYSCALLS      = "idattd:syscalls";
         constexpr const char *SELF_MOD      = "idattd:self_modifying";
         constexpr const char *FORK          = "idattd:fork";

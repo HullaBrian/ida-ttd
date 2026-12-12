@@ -860,6 +860,26 @@ namespace idattd
             [&](int rc) { note_replay(rc); });
     }
 
+    QueryResult BackendModule::query_byte_search(const ByteSearchRequest &req, std::vector<ByteHit> *out,
+                                                 ProgressSink *progress)
+    {
+        DiagTimer diag_timer("backend.query_byte_search", 0);
+        std::vector<ittd_range> skip;
+        const ittd_byte_search rq = to_abi(req, &skip);
+        return run_count_query<ittd_byte_hit>(this,
+            m_handle != nullptr && ITTD_HAS(m_api, query_byte_search) && out != nullptr && !req.pattern.empty(),
+            progress,
+            [&](ittd_byte_hit *b, size_t cap, size_t *n, int *trunc, const ittd_progress *p)
+            {
+                return m_api->query_byte_search(m_handle, &rq, b, cap, n, trunc, p);
+            },
+            [&](const std::vector<ittd_byte_hit> &v)
+            {
+                out->reserve(v.size());
+                append_from_abi(v, out);
+            });
+    }
+
     ForkResult BackendModule::record_fork(const ForkRequest &req, ProgressSink *progress)
     {
         DiagTimer diag_timer("backend.record_fork", 0);

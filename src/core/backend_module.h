@@ -73,6 +73,8 @@ namespace idattd
                                   std::vector<StringHit> *out, ProgressSink *progress) override;
         QueryResult query_buffers(const ReplaySettings &settings,
                                   std::vector<BufferHit> *out, ProgressSink *progress) override;
+        QueryResult query_byte_search(const ByteSearchRequest &req, std::vector<ByteHit> *out,
+                                      ProgressSink *progress) override;
         QueryResult query_mapping_changes(std::vector<ittd_mapping_change> *out,
                                           std::vector<qstring> *files,
                                           ProgressSink *progress) override;

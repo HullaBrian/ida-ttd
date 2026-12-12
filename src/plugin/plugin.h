@@ -213,6 +213,7 @@ namespace idattd
         ClearCoverageHandler m_coverageClear;
         // Memory access search + indirect call annotation
         MemSearchHandler          m_memSearch;
+        ByteSearchHandler         m_byteSearch;
         SyscallsHandler           m_syscalls;
         SelfModHandler            m_selfMod;
         ForkHandler               m_fork;
@@ -261,6 +262,7 @@ namespace idattd
             ICO_FUNCTION,
             ICO_CALL_TREE,
             ICO_MEMORY,
+            ICO_SEARCH,
             ICO_SYSCALLS,
             ICO_ORIGIN,
             ICO_HANDLES,

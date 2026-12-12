@@ -71,6 +71,7 @@
     <ClInclude Include="$(SrcDir)\common\pch.h" />
     <ClInclude Include="$(SrcDir)\common\strings.h" />
     <ClInclude Include="$(SrcDir)\common\guest_pe.h" />
+    <ClInclude Include="$(SrcDir)\common\byte_search.h" />
     <ClInclude Include="$(SrcDir)\common\write_scans.h" />
   </ItemGroup>
   <ItemGroup>
@@ -80,6 +81,7 @@
     <ClCompile Include="$(SrcDir)\backend-msttd\msttd_memmap.cpp" />
     <ClCompile Include="$(SrcDir)\backend-msttd\msttd_sweep.cpp" />
     <ClCompile Include="$(SrcDir)\backend-msttd\msttd_syscalls.cpp" />
+    <ClCompile Include="$(SrcDir)\backend-msttd\msttd_bytesearch.cpp" />
     <ClCompile Include="$(SrcDir)\backend-msttd\msttd_scans.cpp" />
     <ClCompile Include="$(SrcDir)\backend-msttd\msttd_guest.cpp" />
     <ClCompile Include="$(SrcDir)\backend-msttd\msttd_trace_open.cpp" />

@@ -2,6 +2,7 @@
 // forks and recordings are script_fork.cpp's).
 #include "plugin/script_internal.h"
 #include "analysis/memsearch.h"
+#include "analysis/byte_search.h"
 #include "analysis/coverage.h"
 #include "analysis/callsites.h"
 #include "analysis/tracer.h"
@@ -217,6 +218,75 @@ namespace idattd
         need_session();         // the session may have ended during the replay
         out.boolean("cancelled", cancelled).num("count", (int64_t)v.size()).raw("buffers", arr.done())
            .str("notice", mgr().backend()->scan_notice());
+    }
+
+    // an.bytes PATTERN [MAX] [text|wide] [quick|thorough] [checks=N]
+    // [limit=N]: PATTERN is hex ("4D5A??00", quoted when it has spaces)
+    // unless text or wide says it is text.
+    static void cmd_an_bytes(const Args &a, JObj &out)
+    {
+        need_session();
+        size_t np = plain_args(a, 2);
+        if ( np == 0 )
+            fail("'an.bytes' needs the bytes to look for; see 'help'");
+        a.only(np, { "text", "wide", "quick", "thorough", "checks=", "limit=" });
+        bool text = false, wide = false;
+        SearchDepth depth = SearchDepth::Normal;
+        for ( size_t i = np; i < a.count(); i++ )
+        {
+            const qstring &w = a.at(i);
+            if ( w == "text" )          text = true;
+            else if ( w == "wide" )     wide = true;
+            else if ( w == "quick" )    depth = SearchDepth::Quick;
+            else if ( w == "thorough" ) depth = SearchDepth::Thorough;
+        }
+        ByteSearchRequest req;
+        qstring err;
+        if ( !parse_byte_pattern(a.at(0).c_str(), wide ? PatternKind::Utf16 : text ? PatternKind::Ascii : PatternKind::Hex,
+                                 &req, &err) )
+            fail("%s", err.c_str());
+        uint64_t v = 0;
+        if ( const char *c = a.option("checks") )
+        {
+            if ( !parse_u64(c, &v) )
+                fail("checks=%s is not a hex number", c);
+            req.checks_per_page = (uint32_t)v;
+        }
+        else
+        {
+            req.checks_per_page = 0;
+        }
+        if ( const char *l = a.option("limit") )
+        {
+            if ( !parse_u64(l, &v) || v == 0 )
+                fail("limit=%s is not a hex number above 0", l);
+            req.max_hits = (uint32_t)v;
+        }
+        req.flags = depth_flags(depth);
+        const uint64_t max = np > 1 ? a.u64(1) : 50;
+        std::vector<ByteHit> hits;
+        bool truncated = false, cancelled = false;
+        if ( !search_bytes(&mgr(), req, &hits, &truncated, &cancelled, &err) )
+            fail("%s", err.c_str());
+        JArr arr;
+        for ( size_t i = 0; i < hits.size() && i < max; i++ )
+        {
+            const ByteHit &h = hits[i];
+            JObj o;
+            o.hex("address", h.address).str("first", format_position(h.first));
+            if ( h.writer_ip != BADADDR )
+                o.hex("writer", h.writer_ip);
+            qstring m;
+            for ( size_t k = 0; k < h.match.size(); k++ )
+                m.cat_sprnt(k == 0 ? "%02X" : " %02X", h.match[k]);
+            o.str("match", m);
+            o.boolean("system", (h.flags & ITTD_BSEARCH_FOUND_SYSTEM) != 0)
+             .boolean("image", (h.flags & ITTD_BSEARCH_FOUND_IMAGE) != 0)
+             .boolean("start", (h.flags & ITTD_BSEARCH_FOUND_START) != 0);
+            arr.add(o.done());
+        }
+        out.str("pattern", byte_pattern_text(req)).num("count", (int64_t)hits.size())
+           .boolean("truncated", truncated).boolean("cancelled", cancelled).raw("hits", arr.done());
     }
 
     static void cmd_an_calltree(const Args &a, JObj &out)
@@ -605,6 +675,7 @@ namespace idattd
         { "an.calltree",    cmd_an_calltree,    "[MAX] the calls the function at the playhead made in this run of it" },
         { "an.strings",     cmd_an_strings,     "[MIN [MAX]] [registry=DIR] [root=DIR] [strict] [host] [anyregistry] [net] strings recovered by a replay" },
         { "an.buffers",     cmd_an_buffers,     "[MAX] [registry=DIR] [root=DIR] [strict] [host] [anyregistry] [net] buffers recovered by a replay" },
+        { "an.bytes",       cmd_an_bytes,       "HEX|TEXT [MAX] [text|wide] [quick|thorough] [checks=N] [limit=N] every address the bytes appeared at in memory, with when and who wrote them; text/wide: TEXT as typed or as UTF-16; quick skips what the system wrote, thorough adds what the program wrote over (slow on MS TTD); checks=N samples each page's writes (0, the default: every write)" },
         { "an.heat",        cmd_an_heat,        "count every access by page and slice of time (the heatmap)" },
     };
 

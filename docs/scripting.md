@@ -112,6 +112,7 @@ session or in the database, and answer at once the next time.
 | `s.self_modifying(limit)` | `address`, `size`, `written`, `writer`, `first_run`, `runs` | code the program wrote and then ran |
 | `s.strings(min_length, limit)` | `pos`, `address`, `wide`, `text` | every string the program had in memory |
 | `s.buffers(limit)` | `address`, `size`, `kind`, `first`, `last`, `writer`, `writes`, `preview` | every buffer it filled |
+| `s.find_bytes(pattern, text, wide, depth, checks, limit)` | `address`, `first`, `match` (the bytes that matched, hex, at most 32), `writer` (absent unless the program wrote it), `system`, `image`, `start` | every address `pattern` appeared at in memory, and when it was first seen there; see below |
 | `s.call_tree(limit)` | `pos`, `depth`, `site`, `target`, `ret`, `call` | the calls the function at the current position made in this run of it; `call` is false for a function reached by a jump (a tail call) |
 | `s.heat()` | see below | the memory heatmap's counts |
 
@@ -135,6 +136,31 @@ st.total, len(st), st.complete      # e.g. (122600, 100000, False): limit cut it
 ```
 
 Every method that takes a `limit` returns one, `Recording`'s included.
+
+### Finding bytes
+
+```python
+for hit in s.find_bytes("4D 5A 90 00"):         # or b"MZ\x90\x00", or ("http", text=True)
+    print(hex(hit["address"]), hit["first"], hit.get("writer"))
+hits = s.find_bytes("kernel32.dll", wide=True, depth="quick", checks=0x100)
+```
+
+A hit is an address the pattern was in memory at, with the first position it
+was seen there. It comes from one of four places: a write of the program's
+(`writer` names the instruction), data the system wrote (`system`: a file
+read, a syscall's answer), a module's image (`image`, Microsoft TTD) or memory
+as the recording began (`start`, Sogen). The search follows every write, so
+the pattern is found where it stood even if it was overwritten later.
+
+`depth` sets what it reads: `"quick"` only the program's writes and images,
+`"normal"` (the default) also what the system wrote, `"thorough"` also system
+data the program wrote over in place before reading on. On Microsoft TTD that
+last one costs a seek for each such place (8 s instead of 1 s on a small
+recording, for 2% more hits). `checks` trades completeness for time the way
+ttd-yara's scan modes do: a page is checked at each write until it has been
+checked that many times, then at every second write, every fourth, and so on.
+0 (the default) checks every write. A search stops at 100,000 addresses
+(`truncated`).
 
 ### Where a value came from
 
@@ -394,6 +420,7 @@ given here instead of in a dialog.
 | `an.registry` | where the recording's registry hives are looked for (the chosen folder, `registry\` beside the recording, the emulation root's, `ida-ttd\registry`), whether each holds the recording's own hives, and the folder a replay would use |
 | `an.strings [MIN [MAX]] [registry=DIR] [strict] [host]` | replay the recording (Sogen) and list the strings it had in memory; MIN and MAX in hex |
 | `an.buffers [MAX] [registry=DIR] [strict] [host]` | replay the recording (Sogen) and list the buffers it filled |
+| `an.bytes HEX\|TEXT [MAX] [text\|wide] [quick\|thorough] [checks=N] [limit=N]` | every address the bytes appeared at in memory (`hits`: `address`, `first`, `match`, `writer`, `system`, `image`, `start`); see `s.find_bytes` |
 | `switch PATH [TIMEOUT]` | end the session and replay PATH (a fork of the recording) in this database, as the Fork manager's "Switch here" does |
 | `an.forks` | the forks recorded in this database (the Fork manager's graph): path, parent, position, changes |
 | `an.forget PATH` | take a fork out of the graph; its file stays |

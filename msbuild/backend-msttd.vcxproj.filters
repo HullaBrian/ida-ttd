@@ -73,6 +73,9 @@
     <ClInclude Include="$(SrcDir)\common\guest_pe.h">
       <Filter>common</Filter>
     </ClInclude>
+    <ClInclude Include="$(SrcDir)\common\byte_search.h">
+      <Filter>common</Filter>
+    </ClInclude>
     <ClInclude Include="$(SrcDir)\common\write_scans.h">
       <Filter>common</Filter>
     </ClInclude>
@@ -94,6 +97,9 @@
       <Filter>backend-msttd</Filter>
     </ClCompile>
     <ClCompile Include="$(SrcDir)\backend-msttd\msttd_syscalls.cpp">
+      <Filter>backend-msttd</Filter>
+    </ClCompile>
+    <ClCompile Include="$(SrcDir)\backend-msttd\msttd_bytesearch.cpp">
       <Filter>backend-msttd</Filter>
     </ClCompile>
     <ClCompile Include="$(SrcDir)\backend-msttd\msttd_scans.cpp">

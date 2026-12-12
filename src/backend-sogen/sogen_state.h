@@ -317,6 +317,8 @@ namespace idattd::sogen
         kept_answer<ittd_call_target> indirect_answer;
         kept_answer<ittd_exception>   exceptions_answer;
         kept_answer<ittd_selfmod>     selfmod_answer;
+        kept_answer<ittd_byte_hit>    bytes_answer;
+        bool                          bytes_cut = false;  // the last byte search hit its limit
         // The last scan's notice (scan_notice).
         text_slot scan_note;
     };
@@ -789,4 +791,12 @@ namespace idattd::sogen
     int query_buffers(ittd_backend *hb, const ittd_fork_settings *settings,
                       ittd_buffer_hit *buf, size_t cap, size_t *out_count,
                       int *out_truncated, const ittd_progress *progress);
+    // The byte search, over the recorded writes (sogen_scans.cpp); throws
+    // when the recording has none. '*cut': the answer hit max_hits.
+    std::vector<ittd_byte_hit> byte_search_recorded(const std::filesystem::path &path,
+                                                    const ittd_byte_search &req,
+                                                    const ittd_progress *progress, bool *cut);
+    int query_byte_search(ittd_backend *hb, const ittd_byte_search *req,
+                          ittd_byte_hit *buf, size_t cap, size_t *out_count,
+                          int *out_truncated, const ittd_progress *progress);
 }

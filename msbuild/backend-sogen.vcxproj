@@ -87,6 +87,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="$(SrcDir)\abi\ida_ttd_backend.h" />
+    <ClInclude Include="$(SrcDir)\common\byte_search.h" />
     <ClInclude Include="$(SrcDir)\common\write_scans.h" />
     <ClInclude Include="$(SrcDir)\common\local_path.h" />
     <ClInclude Include="$(SrcDir)\backend-sogen\sogen_state.h" />

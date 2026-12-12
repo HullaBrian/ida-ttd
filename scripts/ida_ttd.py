@@ -375,6 +375,36 @@ class Session(object):
     def buffers(self, limit=100000):
         return _rows(call("an.buffers", limit), "buffers")
 
+    def find_bytes(self, pattern, text=False, wide=False, depth="normal", checks=0, limit=100000):
+        """Every address 'pattern' appeared at in memory, with where it was
+        first seen ('first'), the bytes that matched there as hex ('match', at
+        most 32), the instruction that wrote it ('writer', when a
+        write of the program's did) and whether the system wrote it
+        ('system'), a module image held it ('image') or memory held it at the
+        start ('start').
+
+        pattern  hex ("4D 5A ?? 00", "??" any byte), bytes, or text with
+                 text=True (as UTF-8) or wide=True (as UTF-16)
+        depth    "quick" (the program's writes and images), "normal" (and
+                 what the system wrote) or "thorough" (and system data the
+                 program wrote over; slow on Microsoft TTD)
+        checks   check each page this many times before checking it less and
+                 less often; 0 checks it at every write"""
+        if isinstance(pattern, (bytes, bytearray)):
+            pattern = pattern.hex()
+            text = wide = False
+        words = [pattern, limit]
+        if wide:
+            words.append("wide")
+        elif text:
+            words.append("text")
+        if depth in ("quick", "thorough"):
+            words.append(depth)
+        elif depth != "normal":
+            raise ValueError("depth is quick, normal or thorough")
+        words.append("checks=%x" % checks)
+        return _rows(call("an.bytes", *words), "hits")
+
     def call_tree(self, limit=100000):
         """The calls the function at the current position made in this run of it."""
         return _rows(call("an.calltree", limit), "calls")

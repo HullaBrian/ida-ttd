@@ -460,6 +460,93 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    /* ---- ITTD_PROBE_BYTES=<hex, ?? for any>: the byte search -------------- */
+    /* Runs query_byte_search (ITTD_PROBE_BYTES_CHECKS: checks per page, 0
+       for every write; ITTD_PROBE_BYTES_FLAGS: ITTD_BSEARCH_*), prints what
+       it found, checks that sampled hits are in memory where it says they
+       were first seen, and stops. */
+    if ( getenv("ITTD_PROBE_BYTES") != NULL )
+    {
+        uint8_t pat[256], msk[256];
+        uint32_t len = 0;
+        const char *t = getenv("ITTD_PROBE_BYTES");
+        ittd_byte_search rq;
+        ittd_byte_hit *hits = NULL;
+        size_t nh = 0, k, step, sampled = 0, there = 0;
+        int trunc = 0, rc;
+        while ( *t != 0 && len < 256 )
+        {
+            unsigned v;
+            if ( *t == ' ' ) { t++; continue; }
+            if ( t[0] == '?' && t[1] == '?' ) { pat[len] = 0; msk[len++] = 0; t += 2; continue; }
+            if ( sscanf(t, "%2x", &v) != 1 ) break;
+            pat[len] = (uint8_t)v;
+            msk[len++] = 0xFF;
+            t += 2;
+        }
+        if ( !HAS(query_byte_search) )
+        {
+            printf("the backend has no byte search\n");
+            return 1;
+        }
+        memset(&rq, 0, sizeof(rq));
+        rq.size = sizeof(rq);
+        rq.length = len;
+        rq.pattern = pat;
+        rq.mask = msk;
+        rq.checks_per_page = getenv("ITTD_PROBE_BYTES_CHECKS") != NULL
+                           ? (uint32_t)strtoul(getenv("ITTD_PROBE_BYTES_CHECKS"), NULL, 0) : 256;
+        rq.flags = getenv("ITTD_PROBE_BYTES_FLAGS") != NULL
+                 ? (uint32_t)strtoul(getenv("ITTD_PROBE_BYTES_FLAGS"), NULL, 0) : 0;
+        rq.when.first.hi = 0; rq.when.first.lo = 0;
+        rq.when.last.hi = UINT64_MAX; rq.when.last.lo = UINT64_MAX - 1;
+        t0 = now_ms();
+        rc = api->query_byte_search(B, &rq, NULL, 0, &nh, &trunc, NULL);
+        printf("\nbyte search, %u byte(s), %u check(s) per page, flags 0x%x: rc %d, %zu address(es)%s in %.1f s\n",
+               len, rq.checks_per_page, rq.flags, rc, nh, trunc ? " (truncated)" : "", (now_ms() - t0) / 1000);
+        if ( rc != ITTD_OK )
+        {
+            printf("  %s\n", api->last_error(B));
+            return 1;
+        }
+        hits = (ittd_byte_hit *)calloc(nh + 1, sizeof(*hits));
+        api->query_byte_search(B, &rq, hits, nh, &nh, &trunc, NULL);
+        for ( k = 0; k < nh && (k < 20 || getenv("ITTD_PROBE_BYTES_ALL") != NULL); k++ )
+        {
+            uint32_t m;
+            printf("  %016llx  first at %s  writer %llx  flags %x  match", (unsigned long long)hits[k].address,
+                   pos_text(hits[k].first), (unsigned long long)hits[k].writer_ip, hits[k].flags);
+            for ( m = 0; m < hits[k].match_length && m < ITTD_BSEARCH_MATCH_MAX; m++ )
+                printf(" %02x", hits[k].match[m]);
+            printf("\n");
+        }
+        /* At most 200 of them, spread out: the pattern in memory there. */
+        step = nh > 200 ? nh / 200 : 1;
+        for ( k = 0; k < nh; k += step )
+        {
+            uint8_t got[256], known[256];
+            size_t nk = 0, j;
+            int ok = 1;
+            sampled++;
+            if ( api->cursor_seek(c, hits[k].first) != ITTD_OK )
+                continue;
+            api->cursor_read_memory(c, hits[k].address, got, known, len, &nk);
+            for ( j = 0; j < len; j++ )
+                if ( msk[j] != 0 && (!known[j] || got[j] != pat[j]) )
+                    ok = 0;
+            if ( ok )
+                there++;
+            else if ( sampled - there <= 5 )
+                printf("  not there: %016llx at %s (flags %x)\n", (unsigned long long)hits[k].address,
+                       pos_text(hits[k].first), hits[k].flags);
+        }
+        printf("  %zu of %zu sampled hit(s) in memory at their position\n", there, sampled);
+        check(there == sampled, "a byte-search hit is in memory where it was first seen");
+        free(hits);
+        printf("\n%d check(s) failed\n", failures);
+        return 0;
+    }
+
     /* ---- positions and registers ------------------------------------------ */
     printf("\npositions\n");
     {

@@ -20,6 +20,7 @@ The [wiki](https://github.com/HullaBrian/ida-ttd/wiki) has the full instructions
 - Bookmarks and a timeline of thread and module events
 - Every call to a function or pattern (`kernel32!Virtual*`), with decoded arguments and return values
 - Every read, write or execute of an address range
+- Every address a series of bytes or a text appeared at, and when it appeared
 - Where a value came from, traced back through the instructions that set it
 - Syscalls, handles, the memory map and its timeline, a memory heatmap
 - Recovered strings and buffers, self-modifying code
@@ -57,6 +58,12 @@ needed. The TTD toolbar adds the backward controls, and the queries are on the *
 **Find what wrote a buffer.** Right-click the address and choose **Find memory accesses**
 (`Ctrl+Shift+M`). Double-click a write to travel there, then press `Ctrl+Shift+W` on the stored
 register to see where its value came from.
+
+**Find where data ended up.** `TTD > Find bytes...` takes hex (`4D 5A ?? 00`, `??` for any
+byte) or text, and lists every address the recording held it at, when it first appeared there
+and what wrote it. Select bytes in the hex view first to search for those. A recording with
+a lot of writes can be searched faster by checking each page less often once it has been
+checked many times, as ttd-yara does; the search can then miss a short-lived copy.
 
 **Find every call to an API.** Press `Ctrl+Shift+F` and enter `kernel32!CreateFileW`.
 Double-click a call to travel to it.

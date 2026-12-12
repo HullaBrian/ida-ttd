@@ -114,6 +114,35 @@ namespace idattd::sogen
         });
     }
 
+    int query_byte_search(ittd_backend *hb, const ittd_byte_search *req,
+                          ittd_byte_hit *buf, size_t cap, size_t *out_count,
+                          int *out_truncated, const ittd_progress *progress)
+    {
+        backend_t *b = B(hb);
+        if ( b == nullptr || req == nullptr || req->size < sizeof(ittd_byte_search) || req->pattern == nullptr
+          || req->length == 0 || req->length > 256 || (req->skip == nullptr && req->skip_count != 0) )
+            return ITTD_E_BAD_ARG;
+        return guarded(b->error, [&]()
+        {
+            query_key key;
+            key.add(req->length).add_bytes(req->pattern, req->length);
+            if ( req->mask != nullptr )
+                key.add_bytes(req->mask, req->length);
+            key.add(req->checks_per_page).add(req->flags).add(req->max_hits).add(req->when).add(req->skip_count);
+            key.add_bytes(req->skip, req->skip_count * sizeof(ittd_range));
+            int rc = kept_fill(b->bytes_answer, key.s, buf, cap, out_count, out_truncated, [&]()
+            {
+                bool cut = false;
+                std::vector<ittd_byte_hit> v = byte_search_recorded(b->path, *req, progress, &cut);
+                b->bytes_cut = cut;
+                return v;
+            });
+            if ( rc == ITTD_OK && b->bytes_cut && out_truncated != nullptr && *out_truncated == 0 )
+                *out_truncated = ITTD_TRUNC_CAP;
+            return rc;
+        });
+    }
+
     int query_executed(ittd_backend *hb, const ittd_range *ranges, size_t nranges,
                        uint64_t *buf, size_t cap, size_t *out_count,
                        int *out_truncated, const ittd_progress *progress)
