@@ -231,6 +231,7 @@ namespace idattd
         OriginGraphHandler        m_originGraph;
         HandlesHandler            m_handles;
         HeatmapHandler            m_heatmap;
+        TerminalHandler           m_terminal;
         IndirectCallsHandler      m_indirect;
         ClearIndirectCallsHandler m_indirectClear;
 
@@ -264,6 +265,7 @@ namespace idattd
             ICO_MEMORY,
             ICO_SEARCH,
             ICO_SYSCALLS,
+            ICO_TERMINAL,
             ICO_ORIGIN,
             ICO_HANDLES,
             ICO_COUNT

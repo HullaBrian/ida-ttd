@@ -23,6 +23,7 @@ The [wiki](https://github.com/HullaBrian/ida-ttd/wiki) has the full instructions
 - Every address a series of bytes or a text appeared at, and when it appeared
 - Where a value came from, traced back through the instructions that set it
 - Syscalls, handles, the memory map and its timeline, a memory heatmap
+- The terminal as it stood at any position: what the program printed and read
 - Recovered strings and buffers, self-modifying code
 - Indirect calls resolved, and executed code highlighted in the disassembly and the decompiler
 - A Python API

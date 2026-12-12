@@ -46,6 +46,7 @@ namespace idattd
         m_icons[ICO_MEMORY]          = svg(icons_memory_svg,          sizeof(icons_memory_svg) - 1);
         m_icons[ICO_SEARCH]          = svg(icons_search_svg,          sizeof(icons_search_svg) - 1);
         m_icons[ICO_SYSCALLS]        = svg(icons_syscalls_svg,        sizeof(icons_syscalls_svg) - 1);
+        m_icons[ICO_TERMINAL]        = svg(icons_terminal_svg,        sizeof(icons_terminal_svg) - 1);
         m_icons[ICO_ORIGIN]          = svg(icons_origin_svg,          sizeof(icons_origin_svg) - 1);
         m_icons[ICO_HANDLES]         = svg(icons_handles_svg,         sizeof(icons_handles_svg) - 1);
     }
@@ -125,6 +126,9 @@ namespace idattd
             { actions::HANDLES, "Handles...", &m_handles, nullptr,
               "Handles: every object the program opened, with where it was opened and closed",
               m_icons[ICO_HANDLES], ITEM, MENU },
+            { actions::TERMINAL, "Terminal output", &m_terminal, nullptr,
+              "Terminal output: what the program wrote to its console and read from it, up to this position",
+              m_icons[ICO_TERMINAL], ITEM, MENU },
             { actions::MEM_MAP, "Memory map", &m_memMap, nullptr,
               "Memory map: the regions at this position, with protection and use",
               NO_ICON, ITEM, MENU, SUB_MEMORY },

@@ -113,6 +113,7 @@ session or in the database, and answer at once the next time.
 | `s.strings(min_length, limit)` | `pos`, `address`, `wide`, `text` | every string the program had in memory |
 | `s.buffers(limit)` | `address`, `size`, `kind`, `first`, `last`, `writer`, `writes`, `preview` | every buffer it filled |
 | `s.find_bytes(pattern, text, wide, depth, checks, limit)` | `address`, `first`, `match` (the bytes that matched, hex, at most 32), `writer` (absent unless the program wrote it), `system`, `image`, `start` | every address `pattern` appeared at in memory, and when it was first seen there; see below |
+| `s.terminal(limit, upto)` | `pos`, `stream` (`out`, `err`, `in`), `api`, `tid`, `site`, `text`, `cut`; and `output`, the written text joined | what the program wrote to its console and standard output and error, and read from standard input (calls to `WriteFile`, `WriteConsoleA/W`, `ReadFile`, `ReadConsoleA/W` on those handles); `upto`: only up to the current position |
 | `s.call_tree(limit)` | `pos`, `depth`, `site`, `target`, `ret`, `call` | the calls the function at the current position made in this run of it; `call` is false for a function reached by a jump (a tail call) |
 | `s.heat()` | see below | the memory heatmap's counts |
 
@@ -420,6 +421,7 @@ given here instead of in a dialog.
 | `an.registry` | where the recording's registry hives are looked for (the chosen folder, `registry\` beside the recording, the emulation root's, `ida-ttd\registry`), whether each holds the recording's own hives, and the folder a replay would use |
 | `an.strings [MIN [MAX]] [registry=DIR] [strict] [host]` | replay the recording (Sogen) and list the strings it had in memory; MIN and MAX in hex |
 | `an.buffers [MAX] [registry=DIR] [strict] [host]` | replay the recording (Sogen) and list the buffers it filled |
+| `an.terminal [MAX] [upto]` | the terminal's writes and reads (`chunks`), and `output`, the written text joined; see `s.terminal` |
 | `an.bytes HEX\|TEXT [MAX] [text\|wide] [quick\|thorough] [checks=N] [limit=N]` | every address the bytes appeared at in memory (`hits`: `address`, `first`, `match`, `writer`, `system`, `image`, `start`); see `s.find_bytes` |
 | `switch PATH [TIMEOUT]` | end the session and replay PATH (a fork of the recording) in this database, as the Fork manager's "Switch here" does |
 | `an.forks` | the forks recorded in this database (the Fork manager's graph): path, parent, position, changes |

@@ -405,6 +405,19 @@ class Session(object):
         words.append("checks=%x" % checks)
         return _rows(call("an.bytes", *words), "hits")
 
+    def terminal(self, limit=100000, upto=False):
+        """What the program wrote to its console and standard output and
+        error, and read from standard input, in order: 'pos', 'stream'
+        ("out", "err" or "in"), 'api', 'tid', 'site', 'text' and 'cut' (the
+        call wrote more than was read of it). upto: only what has happened
+        at the current position. The rows' 'output' is the written text
+        joined, as a terminal would have shown it."""
+        words = [limit] + (["upto"] if upto else [])
+        answer = call("an.terminal", *words)
+        rows = _rows(answer, "chunks")
+        rows.output = answer.get("output", "")
+        return rows
+
     def call_tree(self, limit=100000):
         """The calls the function at the current position made in this run of it."""
         return _rows(call("an.calltree", limit), "calls")

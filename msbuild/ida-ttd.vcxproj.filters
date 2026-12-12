@@ -142,6 +142,9 @@
     <ClInclude Include="$(SrcDir)\analysis\byte_search.h">
       <Filter>analysis</Filter>
     </ClInclude>
+    <ClInclude Include="$(SrcDir)\analysis\terminal.h">
+      <Filter>analysis</Filter>
+    </ClInclude>
     <ClInclude Include="$(SrcDir)\analysis\memsearch.h">
       <Filter>analysis</Filter>
     </ClInclude>
@@ -324,6 +327,9 @@
     <ClCompile Include="$(SrcDir)\analysis\byte_search.cpp">
       <Filter>analysis</Filter>
     </ClCompile>
+    <ClCompile Include="$(SrcDir)\analysis\terminal.cpp">
+      <Filter>analysis</Filter>
+    </ClCompile>
     <ClCompile Include="$(SrcDir)\analysis\memsearch.cpp">
       <Filter>analysis</Filter>
     </ClCompile>
@@ -373,6 +379,9 @@
       <Filter>ui</Filter>
     </ClCompile>
     <ClCompile Include="$(SrcDir)\ui\ui_heatmap.cpp">
+      <Filter>ui</Filter>
+    </ClCompile>
+    <ClCompile Include="$(SrcDir)\ui\ui_terminal.cpp">
       <Filter>ui</Filter>
     </ClCompile>
     <ClCompile Include="$(SrcDir)\ui\scope.cpp">

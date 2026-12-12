@@ -6,6 +6,7 @@
 #include "analysis/bookmarks.h"
 #include "analysis/memsearch.h"
 #include "analysis/byte_search.h"
+#include "analysis/terminal.h"
 #include "analysis/memmap.h"
 #include "analysis/address_space.h"
 #include "analysis/origin.h"
@@ -538,6 +539,22 @@ namespace idattd
     // are positions of the recording that just closed.
     void heatmap_session_ended();
 
+    // The terminal output window: what the program wrote to its console and
+    // standard streams up to the current position.
+    struct TerminalHandler : public TtdAction
+    { int idaapi activate(action_activation_ctx_t *) override; };
+    // Read the terminal's writes and reads once a session ('again': read
+    // them again). False with the reason ("cancelled" when it was).
+    bool build_terminal(TraceManager *mgr, bool again, qstring *err);
+    // What build_terminal read, in position order, and as the window takes it.
+    const std::vector<TermChunk> &terminal_chunks();
+    const qstring &terminal_json();
+    // How many of them have happened at the current position; -1 without a
+    // session or before build_terminal ran.
+    int terminal_count_at(TraceManager *mgr);
+    // The session ended: drop them and close the window.
+    void terminal_session_ended();
+
     // The handles the program opened and closed.
     struct HandlesHandler : public TtdAction
     {
@@ -730,6 +747,7 @@ namespace idattd
         constexpr const char *ORIGIN_GRAPH  = "idattd:origin_graph";
         constexpr const char *HANDLES       = "idattd:handles";
         constexpr const char *HEATMAP       = "idattd:heatmap";
+        constexpr const char *TERMINAL      = "idattd:terminal";
         constexpr const char *REREAD        = "idattd:reread_memory";
         constexpr const char *INDIRECT      = "idattd:indirect_calls";
         constexpr const char *INDIRECT_CLR  = "idattd:indirect_calls_clear";

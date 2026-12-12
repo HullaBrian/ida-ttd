@@ -81,6 +81,7 @@
     <ClInclude Include="$(SrcDir)\analysis\coverage.h" />
     <ClInclude Include="$(SrcDir)\analysis\memmap.h" />
     <ClInclude Include="$(SrcDir)\analysis\byte_search.h" />
+    <ClInclude Include="$(SrcDir)\analysis\terminal.h" />
     <ClInclude Include="$(SrcDir)\analysis\memsearch.h" />
     <ClInclude Include="$(SrcDir)\analysis\syscalls.h" />
     <ClInclude Include="$(SrcDir)\analysis\fork.h" />
@@ -141,6 +142,7 @@
     <ClCompile Include="$(SrcDir)\analysis\coverage.cpp" />
     <ClCompile Include="$(SrcDir)\analysis\memmap.cpp" />
     <ClCompile Include="$(SrcDir)\analysis\byte_search.cpp" />
+    <ClCompile Include="$(SrcDir)\analysis\terminal.cpp" />
     <ClCompile Include="$(SrcDir)\analysis\memsearch.cpp" />
     <ClCompile Include="$(SrcDir)\analysis\syscalls.cpp" />
     <ClCompile Include="$(SrcDir)\analysis\fork.cpp" />
@@ -158,6 +160,7 @@
     <ClCompile Include="$(SrcDir)\ui\graph_view.cpp" />
     <ClCompile Include="$(SrcDir)\ui\ui_handles.cpp" />
     <ClCompile Include="$(SrcDir)\ui\ui_heatmap.cpp" />
+    <ClCompile Include="$(SrcDir)\ui\ui_terminal.cpp" />
     <ClCompile Include="$(SrcDir)\ui\scope.cpp" />
     <ClCompile Include="$(SrcDir)\ui\ui_bookmarks.cpp" />
     <ClCompile Include="$(SrcDir)\ui\ui_callsites.cpp" />
@@ -208,7 +211,7 @@
   <!-- The ida_ttd Python module, in plugins\ida-ttd-python\, which the plugin
        puts on IDAPython's sys.path. -->
   <Target Name="CopyPythonModule" AfterTargets="Build">
-    <Copy SourceFiles="$(RepoRoot)scripts\ida_ttd.py;$(RepoRoot)scripts\ida_ttd_runtime.py;$(RepoRoot)scripts\ida_ttd_settings.py;$(RepoRoot)scripts\ida_ttd_qt.py;$(RepoRoot)scripts\ida_ttd_graph.py;$(RepoRoot)scripts\ida_ttd_heatmap.py;$(RepoRoot)scripts\ida_ttd_calltree.py" DestinationFolder="$(OutDir)ida-ttd-python" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(RepoRoot)scripts\ida_ttd.py;$(RepoRoot)scripts\ida_ttd_runtime.py;$(RepoRoot)scripts\ida_ttd_settings.py;$(RepoRoot)scripts\ida_ttd_qt.py;$(RepoRoot)scripts\ida_ttd_graph.py;$(RepoRoot)scripts\ida_ttd_heatmap.py;$(RepoRoot)scripts\ida_ttd_calltree.py;$(RepoRoot)scripts\ida_ttd_terminal.py" DestinationFolder="$(OutDir)ida-ttd-python" SkipUnchangedFiles="true" />
   </Target>
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

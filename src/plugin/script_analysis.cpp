@@ -3,6 +3,7 @@
 #include "plugin/script_internal.h"
 #include "analysis/memsearch.h"
 #include "analysis/byte_search.h"
+#include "analysis/terminal.h"
 #include "analysis/coverage.h"
 #include "analysis/callsites.h"
 #include "analysis/tracer.h"
@@ -226,10 +227,11 @@ namespace idattd
     static void cmd_an_bytes(const Args &a, JObj &out)
     {
         need_session();
-        size_t np = plain_args(a, 2);
+        const std::initializer_list<const char *> words = { "text", "wide", "quick", "thorough", "checks=", "limit=" };
+        size_t np = a.leading(2, words);
         if ( np == 0 )
             fail("'an.bytes' needs the bytes to look for; see 'help'");
-        a.only(np, { "text", "wide", "quick", "thorough", "checks=", "limit=" });
+        a.only(np, words);
         bool text = false, wide = false;
         SearchDepth depth = SearchDepth::Normal;
         for ( size_t i = np; i < a.count(); i++ )
@@ -287,6 +289,44 @@ namespace idattd
         }
         out.str("pattern", byte_pattern_text(req)).num("count", (int64_t)hits.size())
            .boolean("truncated", truncated).boolean("cancelled", cancelled).raw("hits", arr.done());
+    }
+
+    // an.terminal [MAX] [upto]: what the program wrote to its console and
+    // standard output and error, and read from standard input; upto: only
+    // what has happened at the current position.
+    static void cmd_an_terminal(const Args &a, JObj &out)
+    {
+        need_session();
+        size_t np = a.leading(1, { "upto" });
+        a.only(np, { "upto" });
+        const bool upto = a.count() > np;
+        const uint64_t max = np > 0 ? a.u64(0) : 100000;
+        std::vector<TermChunk> v;
+        bool cancelled = false;
+        qstring err;
+        if ( !collect_terminal(&mgr(), &v, &cancelled, &err) )
+            fail("%s", err.c_str());
+        const Position cur = mgr().current_position();
+        JArr arr;
+        qstring text;
+        size_t n = 0;
+        for ( const TermChunk &c : v )
+        {
+            if ( upto && cur.is_valid() && cur < c.pos )
+                break;
+            n++;
+            if ( c.stream != TermStream::In )
+                text.append(c.text);
+            if ( n > max )
+                continue;
+            JObj o;
+            o.str("pos", format_position(c.pos))
+             .str("stream", c.stream == TermStream::In ? "in" : c.stream == TermStream::Err ? "err" : "out")
+             .str("api", c.api).num("tid", c.tid).hex("site", c.site).boolean("cut", c.cut).str("text", c.text);
+            arr.add(o.done());
+        }
+        out.boolean("cancelled", cancelled).num("count", (int64_t)n).raw("chunks", arr.done())
+           .str("output", text);
     }
 
     static void cmd_an_calltree(const Args &a, JObj &out)
@@ -676,6 +716,7 @@ namespace idattd
         { "an.strings",     cmd_an_strings,     "[MIN [MAX]] [registry=DIR] [root=DIR] [strict] [host] [anyregistry] [net] strings recovered by a replay" },
         { "an.buffers",     cmd_an_buffers,     "[MAX] [registry=DIR] [root=DIR] [strict] [host] [anyregistry] [net] buffers recovered by a replay" },
         { "an.bytes",       cmd_an_bytes,       "HEX|TEXT [MAX] [text|wide] [quick|thorough] [checks=N] [limit=N] every address the bytes appeared at in memory, with when and who wrote them; text/wide: TEXT as typed or as UTF-16; quick skips what the system wrote, thorough adds what the program wrote over (slow on MS TTD); checks=N samples each page's writes (0, the default: every write)" },
+        { "an.terminal",    cmd_an_terminal,    "[MAX] [upto] what the program wrote to its console, standard output and error, and read from standard input (WriteFile, WriteConsole, ReadFile, ReadConsole on those handles); upto: only up to the current position; output: the written text joined" },
         { "an.heat",        cmd_an_heat,        "count every access by page and slice of time (the heatmap)" },
     };
 

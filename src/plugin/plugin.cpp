@@ -103,6 +103,7 @@ namespace idattd
                 callsites_session_ended();
                 // Their windows travel to positions of this trace too.
                 heatmap_session_ended();
+                terminal_session_ended();
                 origin_session_ended();
             },
         });

@@ -70,6 +70,29 @@ namespace idattd
                     return v[i].c_str() + n + 1;
             return nullptr;
         }
+        // How many arguments come before the first of 'words' (flags, or
+        // "name=" options), at most 'most'.
+        size_t leading(size_t most, std::initializer_list<const char *> words) const
+        {
+            size_t n = 0;
+            for ( ; n < count(); n++ )
+            {
+                bool word = false;
+                for ( const char *w : words )
+                {
+                    const size_t len = qstrlen(w);
+                    word = len != 0 && w[len - 1] == '=' ? strneq(at(n).c_str(), w, len) : at(n) == w;
+                    if ( word )
+                        break;
+                }
+                if ( word )
+                    break;
+            }
+            if ( n > most )
+                fail("'%s': at most %d argument(s) come before the words; see 'help'", v[0].c_str(), (int)most);
+            return n;
+        }
+
         // Refuse any word after the first 'positional' arguments that is
         // not one of 'words' (a flag, or "name=" for an option): a typo
         // ("runto 401000 bakc") must not quietly do something else.

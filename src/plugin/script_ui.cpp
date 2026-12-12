@@ -38,6 +38,32 @@ namespace idattd
         out.num("slice", heatmap_current_slice(&mgr()));
     }
 
+    // The terminal's writes and reads, for its window (read first if they
+    // were not; "again" reads them again).
+    static void cmd_ui_terminal(const Args &a, JObj &out)
+    {
+        need_session();
+        a.only(0, { "again" });
+        qstring err;
+        if ( !build_terminal(&mgr(), a.count() > 0, &err) )
+            fail("%s", err.c_str());
+        out.raw("chunks", terminal_json());
+    }
+
+    // How many of them have happened at the current position, for the
+    // window. Polled, so cheap; "busy" while the replay is moving.
+    static void cmd_ui_termnow(const Args &, JObj &out)
+    {
+        if ( get_process_state() != DSTATE_SUSP )
+        {
+            out.boolean("busy", true);
+            return;
+        }
+        out.num("count", terminal_count_at(&mgr()));
+        const Position cur = mgr().current_position();
+        out.str("pos", cur.is_valid() ? format_position(cur).c_str() : "");
+    }
+
     // Count the heatmap again over a span (FROM TO), or over the whole
     // recording (no arguments), and hand the window the new counts.
     static void cmd_ui_heatzoom(const Args &a, JObj &out)
@@ -121,6 +147,8 @@ namespace idattd
         { "ui.heat",        cmd_ui_heat,        "the memory heatmap's counts (for its window)" },
         { "ui.heatnow",     cmd_ui_heatnow,     "the heatmap slice the current position is in (-1: outside the span)" },
         { "ui.heatzoom",    cmd_ui_heatzoom,    "[FROM TO] count the heatmap over a span (none: the whole recording)" },
+        { "ui.terminal",    cmd_ui_terminal,    "[again] the terminal's writes and reads (for its window), read once a session" },
+        { "ui.termnow",     cmd_ui_termnow,     "how many of them have happened at the current position" },
         { "ui.showbytes",   cmd_ui_showbytes,   "POS EA travel there and show EA in the hex view" },
         { "ui.travel",      cmd_ui_travel,      "POS travel there, returning at once (as a double-click does)" },
     };
