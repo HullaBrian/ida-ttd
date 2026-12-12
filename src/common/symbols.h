@@ -19,6 +19,15 @@ namespace idattd
     // Nt spelling of the same stub. True when the name was applied.
     bool apply_export_name(ea_t va, const char *name);
 
+    // set_name with SN_FORCE (a name taken elsewhere gets a numbered
+    // variant), but tried without it first. A session's debugger segments
+    // go when it ends and their names stay in IDA's name list, so the next
+    // session finds 'name' listed at 'va' with no name flag there. SN_FORCE
+    // then sees the name taken, "succeeds" and changes nothing, and IDA
+    // shows the address with no name at all, not even sub_ (measured in
+    // 9.5). Without SN_FORCE the same call repairs it.
+    bool set_name_forced(ea_t va, const char *name, int flags);
+
     // The [start, end) range of every function of the module at 'base', from
     // its x64 exception directory (.pdata) in guest memory, sorted by start.
     // This recovers function bounds of stripped system DLLs without symbols,

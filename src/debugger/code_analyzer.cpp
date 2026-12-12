@@ -1,4 +1,5 @@
 #include "debugger/code_analyzer.h"
+#include "common/symbols.h"
 
 namespace idattd
 {
@@ -238,7 +239,7 @@ namespace idattd
                     {
                         qstring sn;
                         sn.sprnt("__imp_%s", tn.c_str());
-                        set_name(slot, sn.c_str(), SN_NOWARN | SN_FORCE | SN_NOCHECK);
+                        set_name_forced(slot, sn.c_str(), SN_NOWARN | SN_NOCHECK);
                     }
                 }
             }

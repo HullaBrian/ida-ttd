@@ -54,7 +54,29 @@ namespace idattd
             if ( !zw_to_nt )
                 return false;
         }
-        return set_name(va, name, SN_NOWARN | SN_FORCE | SN_NOCHECK);
+        return set_name_forced(va, name, SN_NOWARN | SN_NOCHECK);
+    }
+
+    bool set_name_forced(ea_t va, const char *name, int flags)
+    {
+        flags = (flags & ~SN_FORCE) | SN_NOWARN;
+        if ( set_name(va, name, flags) )
+            return true;
+        // Taken elsewhere: SN_FORCE names it name_0, name_1, ... But a past
+        // session may have left one of those listed here with no flag, and
+        // SN_FORCE would then "succeed" without naming the address. Such a
+        // leftover is set again by its own spelling, without SN_FORCE.
+        for ( int k = 0; k < 16; k++ )
+        {
+            qstring variant;
+            variant.sprnt("%s_%d", name, k);
+            const ea_t at = get_name_ea(BADADDR, variant.c_str());
+            if ( at == va )
+                return set_name(va, variant.c_str(), flags);
+            if ( at == BADADDR )
+                break;          // SN_FORCE takes the first free one
+        }
+        return set_name(va, name, flags | SN_FORCE);
     }
 
     size_t parse_pdata_functions(const GuestRead &cursor, ea_t base, bool is64,

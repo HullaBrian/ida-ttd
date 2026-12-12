@@ -3,6 +3,7 @@
 #include "debugger/memory_reader.h"
 #include "debugger/code_analyzer.h"
 #include "common/dbstore.h"
+#include "common/symbols.h"
 
 // As in ui/decompiler.cpp: hexrays.hpp warns at this project's level in
 // inline code the plugin never calls.
@@ -550,7 +551,7 @@ namespace idattd
         apply_bounds(start, v);
 
         if ( !v.name.empty() && !has_user_name(get_flags(start)) )
-            set_name(start, v.name.c_str(), SN_NOWARN | SN_FORCE);
+            set_name_forced(start, v.name.c_str(), SN_NOWARN);
         if ( v.proto.have && !is_userti(start) )
         {
             tinfo_t tif;
@@ -567,7 +568,7 @@ namespace idattd
             if ( it.kind == IT_LABEL )
             {
                 if ( !has_user_name(get_flags(it.ea)) )
-                    set_name(it.ea, it.text.c_str(), SN_NOWARN | SN_FORCE);
+                    set_name_forced(it.ea, it.text.c_str(), SN_NOWARN);
             }
             else
             {

@@ -247,6 +247,12 @@ by comparing MS and Sogen recordings of the same program.
 - Debugger segments (the system DLLs of an MS recording) and anything painted on
   them vanish when the session ends; database-backed state must not assume they
   persist.
+- Their names do persist: IDA's name list keeps them with no segment
+  under them, and the next session finds each listed at its address with
+  no name flag. `set_name(..., SN_FORCE)` then reports success and changes
+  nothing, and IDA shows the address with no name, not even `sub_`. Name
+  addresses through `set_name_forced` (`common/symbols.h`), which tries
+  without `SN_FORCE` first and sets a leftover `name_N` again.
 - IDA moves its views to the instruction pointer after a stop, so anything that
   positions a view after a travel must run from `do_after_stop`, not inline.
 - Wait boxes only appear after a grace period while the UI pumps; long
