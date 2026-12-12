@@ -1,14 +1,37 @@
 name: Build
 
-# Every push and pull request, so a change is compiled before release time
-# rather than for the first time at it. Both configurations are built: Debug
-# has an unusual NDEBUG + release-CRT arrangement (see msbuild/common.props)
-# that would otherwise rot unnoticed.
+# Every push and pull request that changes what the build reads (the same
+# list for both), so a change is compiled before release time rather than
+# for the first time at it; one that changes only documentation (README,
+# docs/, licenses) starts nothing. The scripts are in the list because the
+# build copies them beside the plugin, and a missing one fails it. Both
+# configurations are built: Debug has an unusual NDEBUG + release-CRT
+# arrangement (see msbuild/common.props) that would otherwise rot unnoticed.
 on:
   push:
     branches-ignore:
       - "gh-pages"
+    paths:
+      - "src/**"
+      - "msbuild/**"
+      - "scripts/**"
+      - "data/**"
+      - "ida-sdk"
+      - "ida-ttd.slnx"
+      - "ida-plugin.json"
+      - ".gitmodules"
+      - ".github/workflows/build.yml"
   pull_request:
+    paths:
+      - "src/**"
+      - "msbuild/**"
+      - "scripts/**"
+      - "data/**"
+      - "ida-sdk"
+      - "ida-ttd.slnx"
+      - "ida-plugin.json"
+      - ".gitmodules"
+      - ".github/workflows/build.yml"
   workflow_dispatch:
 
 jobs:
