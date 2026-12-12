@@ -163,6 +163,19 @@ checked that many times, then at every second write, every fourth, and so on.
 0 (the default) checks every write. A search stops at 100,000 addresses
 (`truncated`).
 
+### Terminal output
+
+```python
+t = s.terminal(upto=True)    # only what has happened at the current position
+print(t.output)              # the printed text, joined
+```
+
+Each entry is one call: a write to standard output or error (`WriteFile`,
+`WriteConsoleA/W`), or a read from standard input (`ReadFile`,
+`ReadConsoleA/W`). `pos` is the call for a write and the return for a read.
+A handle that is both standard output and error (Sogen gives the two one
+console handle) counts as output.
+
 ### Where a value came from
 
 ```python
