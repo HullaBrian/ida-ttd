@@ -97,8 +97,10 @@ namespace idattd::bytesearch
     {
         // Checks a page gets at each interval before the interval doubles;
         // 0 checks every write.
-        uint32_t checks_per_page = 256;
-        // Addresses kept; past it the answer is a prefix (truncated).
+        uint32_t checks_per_page = 0;
+        // Addresses kept: the first this many found, in the order the
+        // replay found them (not the lowest addresses); past it the answer
+        // is flagged truncated.
         size_t   max_hits = 100000;
     };
 
@@ -149,6 +151,7 @@ namespace idattd::bytesearch
                 st->lo = std::min(st->lo, addr);
                 st->hi = std::max(st->hi, addr + n);
             }
+            st->ip = ip;
             if ( ++st->pending < st->interval )
                 return;
             check(*st, pos, ip, read);
@@ -163,13 +166,22 @@ namespace idattd::bytesearch
         }
 
         // What was written and not yet checked, read as memory stands at the
-        // end ('pos').
+        // end ('pos'). A hit found here is credited to the page's last
+        // unchecked write, at 'pos': where it was really first there is
+        // somewhere between that write and the end.
         template <typename R>
         void finish(const Pos &pos, R &&read)
         {
             for ( auto &[page, st] : m_pages )
                 if ( st.hi != 0 )
-                    check(st, pos, 0, read, false);
+                    check(st, pos, st.ip, read, false);
+        }
+
+        // A hit found by another search (one whose sightings had to be
+        // confirmed first), taken as if this one had found it.
+        void absorb(uint64_t addr, const Hit &h)
+        {
+            note(addr, h.first, h.writer_ip, h.flags, h.match);
         }
 
         // A range unmapped: what was written there and not checked is gone.
@@ -211,6 +223,7 @@ namespace idattd::bytesearch
             uint32_t pending  = 0;      // writes since its last check
             uint32_t interval = 1;      // writes between checks
             uint32_t checked  = 0;      // checks at this interval
+            uint64_t ip = 0;            // the last write's instruction
         };
 
         template <typename R>
@@ -247,56 +260,65 @@ namespace idattd::bytesearch
             }
             // Partly unreadable: the reach crossed into an unmapped page, or
             // (Microsoft TTD) into bytes the writing thread never saw, which
-            // its callback cannot read. A page at a time, on page boundaries
-            // (a pattern cannot straddle memory that is not there); where a
-            // page's piece is still unreadable, the written bytes alone.
+            // its callback cannot read. Read a page at a time, on page
+            // boundaries, and search each run of readable pages as one, so
+            // that a match across the boundary between two readable pages is
+            // still found (only an unreadable page splits the range). Where
+            // a page's piece is unreadable, the written bytes in it alone.
+            uint64_t run = lo;                      // the readable run's start; == p: none
             for ( uint64_t p = lo; p < hi; )
             {
                 const uint64_t next = std::min(hi, (p & ~(kPage - 1)) + kPage);
                 const size_t   n    = size_t(next - p);
-                if ( read(p, n, m_buf.data()) )
-                    look(p, m_buf.data(), n, pos, ip, flags);
-                else
+                uint8_t *at = m_buf.data() + size_t(p - lo);
+                if ( !read(p, n, at) )
                 {
+                    if ( p > run )
+                        look(run, m_buf.data() + size_t(run - lo), size_t(p - run), pos, ip, flags);
                     const uint64_t a = std::max(p, core_lo), b = std::min(next, core_hi);
-                    if ( b > a && b - a >= m_pat.size() && read(a, size_t(b - a), m_buf.data()) )
-                        look(a, m_buf.data(), size_t(b - a), pos, ip, flags);
+                    if ( b > a && b - a >= m_pat.size() && read(a, size_t(b - a), m_buf.data() + size_t(a - lo)) )
+                        look(a, m_buf.data() + size_t(a - lo), size_t(b - a), pos, ip, flags);
+                    run = next;
                 }
                 p = next;
             }
+            if ( hi > run )
+                look(run, m_buf.data() + size_t(run - lo), size_t(hi - run), pos, ip, flags);
         }
 
         void look(uint64_t base, const uint8_t *b, size_t n, const Pos &pos, uint64_t ip, uint32_t flags)
         {
-            find_all(b, n, m_pat, [&](size_t off)
+            find_all(b, n, m_pat, [&](size_t off) { note(base + off, pos, ip, flags, b + off); });
+        }
+
+        // A sighting at 'a' at 'pos'; 'm' the bytes there.
+        void note(uint64_t a, const Pos &pos, uint64_t ip, uint32_t flags, const uint8_t *m)
+        {
+            auto it = hits.find(a);
+            if ( it == hits.end() )
             {
-                const uint64_t a = base + off;
-                auto it = hits.find(a);
-                if ( it == hits.end() )
+                if ( hits.size() >= m_set.max_hits )
                 {
-                    if ( hits.size() >= m_set.max_hits )
-                    {
-                        truncated = true;
-                        return;
-                    }
-                    Hit h;
-                    h.first     = pos;
-                    h.writer_ip = ip;
-                    h.flags     = flags;
-                    memcpy(h.match, b + off, std::min(m_pat.size(), kMatchMax));
-                    hits.emplace(a, h);
+                    truncated = true;
                     return;
                 }
-                // Sightings come nearly in order; a backend's clock can put
-                // one thread's write a little before another's.
-                if ( pos < it->second.first )
-                {
-                    it->second.first     = pos;
-                    it->second.writer_ip = ip;
-                    memcpy(it->second.match, b + off, std::min(m_pat.size(), kMatchMax));
-                }
-                it->second.flags |= flags;
-            });
+                Hit h;
+                h.first     = pos;
+                h.writer_ip = ip;
+                h.flags     = flags;
+                memcpy(h.match, m, std::min(m_pat.size(), kMatchMax));
+                hits.emplace(a, h);
+                return;
+            }
+            // Sightings come nearly in order; a backend's clock can put
+            // one thread's write a little before another's.
+            if ( pos < it->second.first )
+            {
+                it->second.first     = pos;
+                it->second.writer_ip = ip;
+                memcpy(it->second.match, m, std::min(m_pat.size(), kMatchMax));
+            }
+            it->second.flags |= flags;
         }
 
         Pattern                                  m_pat;

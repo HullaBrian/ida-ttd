@@ -313,7 +313,7 @@ namespace idattd
     {
         std::vector<uint8_t> pattern;
         std::vector<uint8_t> mask;              // 0xFF must match, 0 any; empty: all must
-        uint32_t checks_per_page = 256;         // 0: after every write
+        uint32_t checks_per_page = 0;           // 0: after every write
         uint32_t flags = 0;                     // ITTD_BSEARCH_*
         uint64_t max_hits = 100000;
         PositionRange when;

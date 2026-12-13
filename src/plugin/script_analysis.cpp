@@ -228,9 +228,11 @@ namespace idattd
     {
         need_session();
         const std::initializer_list<const char *> words = { "text", "wide", "quick", "thorough", "checks=", "limit=" };
-        size_t np = a.leading(2, words);
-        if ( np == 0 )
+        if ( a.count() == 0 )
             fail("'an.bytes' needs the bytes to look for; see 'help'");
+        // The pattern is always the first argument, even text that reads
+        // like one of the words ("text", "limit=1").
+        size_t np = a.leading(2, words, 1);
         a.only(np, words);
         bool text = false, wide = false;
         SearchDepth depth = SearchDepth::Normal;
@@ -248,7 +250,7 @@ namespace idattd
                                  &req, &err) )
             fail("%s", err.c_str());
         uint64_t v = 0;
-        if ( const char *c = a.option("checks") )
+        if ( const char *c = a.option("checks", 1) )
         {
             if ( !parse_u64(c, &v) )
                 fail("checks=%s is not a hex number", c);
@@ -258,11 +260,11 @@ namespace idattd
         {
             req.checks_per_page = 0;
         }
-        if ( const char *l = a.option("limit") )
+        if ( const char *l = a.option("limit", 1) )
         {
             if ( !parse_u64(l, &v) || v == 0 )
                 fail("limit=%s is not a hex number above 0", l);
-            req.max_hits = (uint32_t)v;
+            req.max_hits = v;
         }
         req.flags = depth_flags(depth);
         const uint64_t max = np > 1 ? a.u64(1) : 50;
@@ -301,11 +303,16 @@ namespace idattd
         a.only(np, { "upto" });
         const bool upto = a.count() > np;
         const uint64_t max = np > 0 ? a.u64(0) : 100000;
-        std::vector<TermChunk> v;
-        bool cancelled = false;
+        // Read once a session, as the window's ui.terminal reads them.
         qstring err;
-        if ( !collect_terminal(&mgr(), &v, &cancelled, &err) )
-            fail("%s", err.c_str());
+        bool cancelled = false;
+        if ( !build_terminal(&mgr(), false, &err) )
+        {
+            if ( err != "cancelled" )
+                fail("%s", err.c_str());
+            cancelled = true;
+        }
+        const std::vector<TermChunk> &v = terminal_chunks();
         const Position cur = mgr().current_position();
         JArr arr;
         qstring text;

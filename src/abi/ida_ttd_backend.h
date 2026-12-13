@@ -805,8 +805,10 @@ typedef struct ittd_byte_search
     uint64_t             max_hits;          /* addresses kept; 0: the backend's default */
     ittd_position_range  when;              /* writes outside it are left out */
     const ittd_range    *skip;              /* writes inside these, sorted, are left out */
-    size_t               skip_count;        /* (the core passes thread stacks here) */
+    size_t               skip_count;        /* (e.g. thread stacks; the plugin passes none) */
 } ittd_byte_search;
+
+#define ITTD_BSEARCH_MATCH_MAX 32u
 
 typedef struct ittd_byte_hit
 {
@@ -817,11 +819,10 @@ typedef struct ittd_byte_hit
     uint32_t      flags;                    /* ITTD_BSEARCH_FOUND_*, of every sighting */
     uint32_t      match_length;             /* bytes in 'match': the pattern's length, at
                                                most ITTD_BSEARCH_MATCH_MAX */
-    uint8_t       match[32];                /* the bytes that matched there when first
-                                               seen (they differ where the pattern has
-                                               wildcards) */
+    uint8_t       match[ITTD_BSEARCH_MATCH_MAX]; /* the bytes that matched there when
+                                               first seen (they differ where the
+                                               pattern has wildcards) */
 } ittd_byte_hit;
-#define ITTD_BSEARCH_MATCH_MAX 32u
 
 /* ------------------------------------------------------- progress and stop */
 

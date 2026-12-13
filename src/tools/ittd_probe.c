@@ -462,7 +462,7 @@ int main(int argc, char **argv)
 
     /* ---- ITTD_PROBE_BYTES=<hex, ?? for any>: the byte search -------------- */
     /* Runs query_byte_search (ITTD_PROBE_BYTES_CHECKS: checks per page, 0
-       for every write; ITTD_PROBE_BYTES_FLAGS: ITTD_BSEARCH_*), prints what
+       (the default) for every write; ITTD_PROBE_BYTES_FLAGS: ITTD_BSEARCH_*), prints what
        it found, checks that sampled hits are in memory where it says they
        were first seen, and stops. */
     if ( getenv("ITTD_PROBE_BYTES") != NULL )
@@ -495,7 +495,7 @@ int main(int argc, char **argv)
         rq.pattern = pat;
         rq.mask = msk;
         rq.checks_per_page = getenv("ITTD_PROBE_BYTES_CHECKS") != NULL
-                           ? (uint32_t)strtoul(getenv("ITTD_PROBE_BYTES_CHECKS"), NULL, 0) : 256;
+                           ? (uint32_t)strtoul(getenv("ITTD_PROBE_BYTES_CHECKS"), NULL, 0) : 0;
         rq.flags = getenv("ITTD_PROBE_BYTES_FLAGS") != NULL
                  ? (uint32_t)strtoul(getenv("ITTD_PROBE_BYTES_FLAGS"), NULL, 0) : 0;
         rq.when.first.hi = 0; rq.when.first.lo = 0;
@@ -544,7 +544,7 @@ int main(int argc, char **argv)
         check(there == sampled, "a byte-search hit is in memory where it was first seen");
         free(hits);
         printf("\n%d check(s) failed\n", failures);
-        return 0;
+        return failures == 0 ? 0 : 3;
     }
 
     /* ---- positions and registers ------------------------------------------ */

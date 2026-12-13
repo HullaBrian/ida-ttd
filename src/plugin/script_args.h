@@ -61,20 +61,24 @@ namespace idattd
                     return true;
             return false;
         }
-        // The value of a "name=VALUE" word, or nullptr.
-        const char *option(const char *name) const
+        // The value of a "name=VALUE" word at argument 'from' or later, or
+        // nullptr. A command whose first argument is free text (an.bytes'
+        // pattern) passes 1, so that text reading "limit=..." is not taken
+        // for the option.
+        const char *option(const char *name, size_t from = 0) const
         {
             const size_t n = qstrlen(name);
-            for ( size_t i = 1; i < v.size(); i++ )
+            for ( size_t i = from + 1; i < v.size(); i++ )
                 if ( v[i].length() > n && v[i][n] == '=' && strneq(v[i].c_str(), name, n) )
                     return v[i].c_str() + n + 1;
             return nullptr;
         }
         // How many arguments come before the first of 'words' (flags, or
-        // "name=" options), at most 'most'.
-        size_t leading(size_t most, std::initializer_list<const char *> words) const
+        // "name=" options), at most 'most'. The first 'from' arguments are
+        // counted whatever they say (free text that may read like a word).
+        size_t leading(size_t most, std::initializer_list<const char *> words, size_t from = 0) const
         {
-            size_t n = 0;
+            size_t n = std::min(from, count());
             for ( ; n < count(); n++ )
             {
                 bool word = false;

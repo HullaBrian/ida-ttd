@@ -16,8 +16,8 @@ namespace idattd
     }
 
     // Hex bytes: words separated by spaces or commas, each "?" or "??" (any
-    // byte) or an even run of hex digits and "??" pairs; an optional "0x" or
-    // "\x" before a word's digits.
+    // byte) or a run of two-digit hex bytes and "??" pairs, any of them
+    // optionally after "0x" or "\x" ("4D5A", "0x4D5A", "\x4D\x5A").
     static bool parse_hex(const char *text, ByteSearchRequest *req, qstring *error)
     {
         const char *p = text;
@@ -37,19 +37,22 @@ namespace idattd
                 req->mask.push_back(0);
                 continue;
             }
-            size_t i = 0;
-            if ( word.length() > 2 && word[0] == '0' && (word[1] == 'x' || word[1] == 'X') )
-                i = 2;
-            else if ( word.length() > 2 && word[0] == '\\' && (word[1] == 'x' || word[1] == 'X') )
-                i = 2;
-            if ( (word.length() - i) % 2 != 0 )
+            for ( size_t i = 0; i < word.length(); i += 2 )
             {
-                error->sprnt("'%s' is not whole bytes: give two hex digits a byte, \"??\" for any byte",
-                             word.c_str());
-                return false;
-            }
-            for ( ; i < word.length(); i += 2 )
-            {
+                // A "0x" or "\x" before any byte: "0x4D5A", "\x4D\x5A". Where a
+                // byte starts, 'x' is never its second digit, so this is
+                // never a byte.
+                if ( i + 2 < word.length() && (word[i] == '0' || word[i] == '\\')
+                  && (word[i + 1] == 'x' || word[i + 1] == 'X') )
+                {
+                    i += 2;
+                }
+                if ( i + 1 >= word.length() )
+                {
+                    error->sprnt("'%s' is not whole bytes: give two hex digits a byte, \"??\" for any byte",
+                                 word.c_str());
+                    return false;
+                }
                 if ( word[i] == '?' && word[i + 1] == '?' )
                 {
                     req->pattern.push_back(0);

@@ -160,8 +160,11 @@ last one costs a seek for each such place (8 s instead of 1 s on a small
 recording, for 2% more hits). `checks` trades completeness for time the way
 ttd-yara's scan modes do: a page is checked at each write until it has been
 checked that many times, then at every second write, every fourth, and so on.
-0 (the default) checks every write. A search stops at 100,000 addresses
-(`truncated`).
+0 (the default) checks every write. A search keeps the first `limit`
+addresses it finds (100,000 by default) and flags the rest `truncated`. A
+page whose last writes were never checked is read once more at the end. A
+hit found there names that page's last write as `writer`, with the end of
+the recording as `first`.
 
 ### Terminal output
 

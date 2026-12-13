@@ -14,12 +14,18 @@
 //     of the 14 seconds on test-sample.run (a seek per place); this costs
 //     nothing measurable.
 //   - What memory held before any write: each module's image, read where
-//     it was loaded.
+//     it was loaded. An image's pages also arrive as the system's data
+//     where the program first reads them, and so does what a syscall wrote
+//     into its .data or .bss (a ReadFile into a global buffer). Hits in
+//     images from the system's data are kept apart and compared with the
+//     image as loaded: the same bytes are the image's, others the system's.
 
 #include "backend-msttd/msttd_backend.h"
 #include "backend-msttd/msttd_sweep.h"
 #include "backend-msttd/msttd_host.h"
 #include "common/byte_search.h"
+
+#include <unordered_set>
 
 using namespace TTD;
 using namespace TTD::Replay;
@@ -119,6 +125,9 @@ namespace idattd
         if ( req.max_hits != 0 )
             set.max_hits = (size_t)req.max_hits;
         Search search(pat, set);
+        // Hits from the system's data inside module images, kept until the
+        // images are read (below).
+        Search img_sys(pat, set);
 
         // The span, on the engine's clock.
         TtdPosition first = req.when.first == Position::begin() ? m_engine->GetFirstPosition() : from_core(req.when.first);
@@ -140,7 +149,8 @@ namespace idattd
         bool failed = false;
 
         // Module images, sorted: their pages arrive as the system's data as
-        // they are first read, and are searched as loaded instead (below).
+        // they are first read, so what the system's data shows inside them
+        // goes to img_sys first.
         const std::vector<ModuleInfo> mods = modules();
         std::vector<std::pair<uint64_t, uint64_t>> images;
         for ( const ModuleInfo &m : mods )
@@ -240,7 +250,8 @@ namespace idattd
                     memcpy(buf, base + (a - at), len);
                     return true;
                 };
-                search.search_range(at, at + (j - i), run.pos, bytesearch::kFoundSystem, read);
+                (in_image(at, at + (j - i)) ? img_sys : search)
+                    .search_range(at, at + (j - i), run.pos, bytesearch::kFoundSystem, read);
                 i = j;
             }
         };
@@ -308,8 +319,7 @@ namespace idattd
                     return false;
                 }
                 if ( tr == nullptr
-                  || (w.AccessType != DataAccessType::DataMismatch && w.AccessType != DataAccessType::NewData)
-                  || in_image(a, a + n) )
+                  || (w.AccessType != DataAccessType::DataMismatch && w.AccessType != DataAccessType::NewData) )
                     return false;
                 system_pieces++;
                 // A run is what the thread read onwards through one buffer
@@ -352,7 +362,7 @@ namespace idattd
         };
 
         {
-            ScaledProgress stage(progress, 0, 95);
+            ScaledProgress stage(progress, 0, 90);
             MemoryWatchpointData wp{};
             wp.Address    = GuestAddress{ 0 };
             wp.Size       = user_space_end();
@@ -394,7 +404,7 @@ namespace idattd
                 reads.push_back(m);
             }
             std::vector<uint8_t> data, known;
-            ScaledProgress stage(progress, 95, 2);
+            ScaledProgress stage(progress, 90, 3);
             QueryResult rr = read_memory_at(reads, &data, &known, &stage);
             if ( rr.cancelled )
             {
@@ -413,8 +423,9 @@ namespace idattd
                     memcpy(buf, data.data() + off, len);
                     return true;
                 };
-                search.search_range((uint64_t)m.addr, (uint64_t)m.addr + m.size, deferred[i].pos,
-                                    bytesearch::kFoundSystem, read);
+                (in_image((uint64_t)m.addr, (uint64_t)m.addr + m.size) ? img_sys : search)
+                    .search_range((uint64_t)m.addr, (uint64_t)m.addr + m.size, deferred[i].pos,
+                                  bytesearch::kFoundSystem, read);
             }
         }
         // What was written and not yet checked, as it stands at the end.
@@ -431,9 +442,11 @@ namespace idattd
         }
 
         // ---- each module's image, as it was loaded ---------------------------
+        // img_sys's hits that the image as loaded already held there.
+        std::unordered_set<uint64_t> as_loaded;
         if ( want_initial )
         {
-            ScaledProgress stage(progress, 95, 5);
+            ScaledProgress stage(progress, 93, 7);
             std::vector<uint8_t> bytes;
             for ( size_t i = 0; i < mods.size(); i++ )
             {
@@ -468,8 +481,20 @@ namespace idattd
                     const uint64_t e = std::min<uint64_t>(m.size, off + chunk + reach);
                     search.search_range(m.base + off, m.base + e, here, bytesearch::kFoundImage, read);
                 }
+                // The system's data seen in this image: the image's own
+                // bytes, or something a syscall put there.
+                std::vector<uint8_t> at_load(pat.size());
+                for ( auto it = img_sys.hits.lower_bound((uint64_t)m.base);
+                      it != img_sys.hits.end() && it->first < (uint64_t)m.base + m.size; ++it )
+                    if ( read(it->first, at_load.size(), at_load.data()) && pat.matches(at_load.data()) )
+                        as_loaded.insert(it->first);
             }
         }
+        // The rest are the system's: in an image not searched as loaded, or
+        // not as it was loaded.
+        for ( const auto &[a, h] : img_sys.hits )
+            if ( as_loaded.count(a) == 0 )
+                search.absorb(a, h);
 
         out->reserve(out->size() + search.hits.size());
         for ( const auto &[a, h] : search.hits )
@@ -482,12 +507,13 @@ namespace idattd
             b.match.assign(h.match, h.match + std::min(pat.size(), sizeof(h.match)));
             out->push_back(b);
         }
-        r.truncated = search.truncated || failed;
+        r.truncated = search.truncated || img_sys.truncated || failed;
         msttd_log("[ida-ttd] byte search: %llu write(s), %llu check(s), %d page(s) sampled; %llu piece(s) of "
-                  "system data, %llu not readable, %d read afterwards; %d address(es).\n", (unsigned long long)search.writes,
+                  "system data, %llu not readable, %d read afterwards; %d in images (%d as loaded); "
+                  "%d address(es).\n", (unsigned long long)search.writes,
                   (unsigned long long)search.checks, (int)search.sampled_pages(),
                   (unsigned long long)system_pieces, (unsigned long long)system_lost, (int)deferred.size(),
-                  (int)search.hits.size());
+                  (int)img_sys.hits.size(), (int)as_loaded.size(), (int)search.hits.size());
         return r;
     }
 }

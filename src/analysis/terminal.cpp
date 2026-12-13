@@ -33,13 +33,63 @@ namespace idattd
         uint64_t  arg[4] = {};
     };
 
+    // The replacement character, in UTF-8.
+    static const char REPLACEMENT[] = "\xEF\xBF\xBD";
+
+    // How many bytes at the end of p[0, n) start a UTF-8 sequence that the
+    // end cuts short (0 when it ends whole): a write cut at TERM_CALL_MAX or
+    // at the first byte the recording does not know, or a program writing a
+    // character in two calls.
+    static size_t utf8_cut_tail(const uint8_t *p, size_t n)
+    {
+        size_t k = 0;
+        while ( k < 3 && k < n && (p[n - 1 - k] & 0xC0) == 0x80 )
+            k++;
+        if ( k == n )
+            return 0;
+        const uint8_t lead = p[n - 1 - k];
+        const size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+        return need > k + 1 ? k + 1 : 0;
+    }
+
+    static bool valid_utf8(const char *p, size_t n)
+    {
+        return n == 0 || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p, (int)n, nullptr, 0) > 0;
+    }
+
+    // NUL bytes as the replacement character: the text travels as a C
+    // string (JSON, the window), which would end at the first one.
+    static qstring without_nuls(qstring s)
+    {
+        if ( s.find('\0') == qstring::npos )
+            return s;
+        qstring out;
+        for ( size_t i = 0; i < s.length(); i++ )
+        {
+            if ( s[i] == '\0' )
+                out.append(REPLACEMENT);
+            else
+                out.append(s[i]);
+        }
+        return out;
+    }
+
     // Bytes the program wrote with WriteFile, as text: UTF-8 when they are
-    // valid UTF-8 (what most programs write now), else the ANSI code page.
+    // valid UTF-8 (what most programs write now, a character cut short at
+    // the end allowed), else the ANSI code page. (A console shows them in
+    // its own output code page, which the recording does not say; ANSI is
+    // the guess.)
     static qstring bytes_to_utf8(const uint8_t *p, size_t n)
     {
         qstring s((const char *)p, n);
-        if ( n == 0 || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.c_str(), (int)n, nullptr, 0) > 0 )
+        if ( valid_utf8(s.c_str(), n) )
             return s;
+        if ( const size_t tail = utf8_cut_tail(p, n); tail != 0 && valid_utf8(s.c_str(), n - tail) )
+        {
+            qstring out((const char *)p, n - tail);
+            out.append(REPLACEMENT);
+            return out;
+        }
         const int wn = MultiByteToWideChar(CP_ACP, 0, s.c_str(), (int)n, nullptr, 0);
         if ( wn <= 0 )
             return s;
@@ -337,8 +387,8 @@ namespace idattd
                 c.site   = tc[i].ev.site;
                 c.api    = API_NAMES[tc[i].api];
                 c.cut    = n < length[i] * (api_wide(tc[i].api) ? 2 : 1);
-                c.text   = api_wide(tc[i].api) ? utf16_to_utf8(data.data() + m.offset, n)
-                                               : bytes_to_utf8(data.data() + m.offset, n);
+                c.text   = without_nuls(api_wide(tc[i].api) ? utf16_to_utf8(data.data() + m.offset, n)
+                                                            : bytes_to_utf8(data.data() + m.offset, n));
                 found.push_back(std::move(c));
             }
             std::stable_sort(found.begin(), found.end(), [](const TermChunk &x, const TermChunk &y)

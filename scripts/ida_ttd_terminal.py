@@ -53,6 +53,13 @@ def show():
     chunks = data["chunks"]
     for c in chunks:
         c["shown"] = clean(c["text"])
+        # QTextCursor counts UTF-16 units, not Python's code points.
+        c["units"] = len(c["shown"].encode("utf-16-le")) // 2
+    # writes_upto[n]: the writes among the first n chunks (the status line,
+    # updated at every step).
+    writes_upto = [0]
+    for c in chunks:
+        writes_upto.append(writes_upto[-1] + (c["stream"] != "in"))
 
     class DoubleClicks(QtCore.QObject):
         # Hands the text offset of a double-click on the viewport to 'fn'.
@@ -139,10 +146,16 @@ def show():
                 return              # moving, or no session: keep what is shown
             n = r.get("count", -1)
             pos = r.get("pos", "")
-            if n != self.count or pos != self.pos:
+            if n != self.count:
+                # The text changes only when a write or read is crossed;
+                # rebuilding it at every step would make stepping slow
+                # with a lot of output.
                 grew = n > self.count >= 0
                 self.count, self.pos = n, pos
                 self.render(scroll_end=self.follow.isChecked() or not grew)
+            elif pos != self.pos:
+                self.pos = pos
+                self.update_status()
 
         def render(self, scroll_end=True):
             dark = self.text.palette().color(QtGui.QPalette.Base).lightness() < 128
@@ -170,22 +183,26 @@ def show():
                 elif colors[c["stream"]] is not None:
                     fmt.setForeground(colors[c["stream"]])
                 if happened:
-                    shown_now = cur.position() + len(c["shown"])
+                    shown_now = cur.position() + c["units"]
                 self.starts.append(cur.position())
                 self.order.append(i)
                 cur.insertText(c["shown"], fmt)
-            writes = sum(1 for c in chunks[:n] if c["stream"] != "in")
-            if self.count < 0:
-                self.status.setText("%d write(s) and read(s) in the recording" % len(chunks))
-            else:
-                self.status.setText("At %s: %d of %d write(s) and read(s) so far (%d write(s))" % (
-                    self.pos, n, len(chunks), writes))
+            self.update_status()
             if scroll_end:
                 # The end of what has happened, with what comes later below it.
                 end = QtGui.QTextCursor(doc)
                 end.setPosition(min(shown_now, doc.characterCount() - 1))
                 self.text.setTextCursor(end)
                 self.text.ensureCursorVisible()
+
+        def update_status(self):
+            if self.count < 0:
+                self.status.setText("%d write(s) and read(s) in the recording" % len(chunks))
+                return
+            n = min(self.count, len(chunks))
+            writes = writes_upto[n]
+            self.status.setText("At %s: %d of %d write(s) and read(s) so far (%d write(s))" % (
+                self.pos, n, len(chunks), writes))
 
         def OnClose(self, form):
             self.timer.stop()

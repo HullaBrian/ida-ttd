@@ -389,7 +389,9 @@ class Session(object):
                  what the system wrote) or "thorough" (and system data the
                  program wrote over; slow on Microsoft TTD)
         checks   check each page this many times before checking it less and
-                 less often; 0 checks it at every write"""
+                 less often; 0 checks it at every write
+        limit    the most addresses the search keeps (and returns); past it
+                 the rows are flagged truncated"""
         if isinstance(pattern, (bytes, bytearray)):
             pattern = pattern.hex()
             text = wide = False
@@ -403,6 +405,7 @@ class Session(object):
         elif depth != "normal":
             raise ValueError("depth is quick, normal or thorough")
         words.append("checks=%x" % checks)
+        words.append("limit=%x" % limit)
         return _rows(call("an.bytes", *words), "hits")
 
     def terminal(self, limit=100000, upto=False):
