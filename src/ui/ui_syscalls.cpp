@@ -1,6 +1,7 @@
 // The recording's syscalls: the listing and the action that opens it.
 #include "ui/ui.h"
 #include "debugger/apidecode.h"
+#include "core/diag.h"
 #include "plugin/settings.h"
 
 namespace idattd
@@ -13,8 +14,8 @@ namespace idattd
 
     SyscallChooser::SyscallChooser(TraceManager *mgr, std::vector<SyscallEvent> &&calls,
                                    std::vector<qstring> &&decoded)
-        : ListingChooser(mgr, CH_CAN_EDIT | CH_CAN_REFRESH, qnumber(g_sc_widths), g_sc_widths, g_sc_header,
-                         nullptr, std::move(calls)),
+        : MultiListingChooser(mgr, CH_CAN_EDIT | CH_CAN_REFRESH, qnumber(g_sc_widths), g_sc_widths, g_sc_header,
+                              nullptr, std::move(calls)),
           m_decoded(std::move(decoded))
     {
         popup_names[POPUP_EDIT]    = "Decode arguments";
@@ -76,39 +77,98 @@ namespace idattd
             cols->at(4) = "(not read; Ctrl+E decodes it)";
     }
 
-    // One call the full decoding did not reach (it was stopped).
-    chooser_t::cbret_t idaapi SyscallChooser::edit(size_t n)
+    // The selected calls not decoded yet (the full decoding was stopped, or
+    // the syscalls_decode_all setting is off), in one decode_syscalls: the
+    // backend reads a batch of positions about as fast as one. Kept in the
+    // database with the list, so they stay decoded when it is opened again.
+    //
+    // ALL_CHANGED, so IDA draws the rows again: with NOTHING_CHANGED the
+    // decoded text was there but never shown (tried in 9.5). IDA then calls
+    // refresh() at once (ListingBase), which would list every syscall again
+    // and, with syscalls_decode_all off, drop what was just decoded; the
+    // refresh that follows an edit is skipped (m_editedAt).
+    chooser_multi_t::cbres_t idaapi SyscallChooser::edit(sizevec_t *sel)
     {
-        if ( n >= m_rows.size() || m_mgr == nullptr || !m_mgr->is_active() )
-            return cbret_t(n, NOTHING_CHANGED);
-        if ( api_signature(m_rows[n].name.c_str()) == nullptr )
-        {
-            const qstring &why = api_metadata_error();
-            info("There is no signature for %s%s%s.",
-                 m_rows[n].name.empty() ? "this syscall" : m_rows[n].name.c_str(),
-                 why.empty() ? "" : ": ", why.c_str());
-            return cbret_t(n, NOTHING_CHANGED);
-        }
-        // Its registers are read at the row's position: only on its own
+        diag("syscalls: Ctrl+E on %d row(s)", sel != nullptr ? (int)sel->size() : -1);
+        if ( sel == nullptr || sel->empty() || m_mgr == nullptr || !m_mgr->is_active() )
+            return NOTHING_CHANGED;
+        // Their registers are read at the rows' positions: only on their own
         // recording.
         if ( !listing_is_current(m_made) )
-            return cbret_t(n, NOTHING_CHANGED);
-        std::vector<SyscallEvent> one{ m_rows[n] };
+        {
+            diag("syscalls: Ctrl+E: the list is of another recording");
+            return NOTHING_CHANGED;
+        }
+        std::vector<size_t> rows;
+        const SyscallEvent *no_sig = nullptr;
+        for ( size_t n : *sel )
+        {
+            if ( n >= m_rows.size() || !m_decoded[n].empty() )
+                continue;
+            if ( api_signature(m_rows[n].name.c_str()) == nullptr )
+            {
+                if ( no_sig == nullptr )
+                    no_sig = &m_rows[n];
+                continue;
+            }
+            rows.push_back(n);
+        }
+        if ( rows.empty() )
+        {
+            // Said only when there was nothing to decode: a selection that
+            // takes in a few calls without a signature still decodes the rest.
+            if ( no_sig != nullptr )
+            {
+                const qstring &why = api_metadata_error();
+                info("There is no signature for %s%s%s.",
+                     no_sig->name.empty() ? "this syscall" : no_sig->name.c_str(),
+                     why.empty() ? "" : ": ", why.c_str());
+            }
+            return NOTHING_CHANGED;
+        }
+        std::vector<SyscallEvent> some;
+        some.reserve(rows.size());
+        for ( size_t n : rows )
+            some.push_back(m_rows[n]);
         std::vector<qstring> text;
         bool cancelled = false;
-        if ( decode_syscalls(m_mgr, one, &text, &cancelled) && !cancelled && !text.empty() )
-            m_decoded[n] = text[0];
-        return cbret_t(n, ALL_CHANGED);
+        const bool ran = decode_syscalls(m_mgr, some, &text, &cancelled);
+        size_t got = 0;
+        for ( size_t k = 0; k < rows.size() && k < text.size(); k++ )
+            got += !text[k].empty();
+        diag("syscalls: Ctrl+E: %d to decode, ran %d, cancelled %d, %d decoded",
+             (int)rows.size(), ran, cancelled, (int)got);
+        if ( !ran || cancelled )
+            return NOTHING_CHANGED;
+        for ( size_t k = 0; k < rows.size() && k < text.size(); k++ )
+            m_decoded[rows[k]] = text[k];
+        save_syscalls(m_rows, m_decoded);
+        m_editedAt = GetTickCount64();
+        return ALL_CHANGED;
     }
 
-    chooser_t::cbret_t idaapi SyscallChooser::refresh(ssize_t n)
+    chooser_multi_t::cbres_t idaapi SyscallChooser::refresh(sizevec_t *sel)
     {
+        // The refresh IDA makes right after an edit's ALL_CHANGED, not the
+        // user's: the rows are as edit() left them. Measured as immediate;
+        // the window only keeps a Ctrl+U pressed later from being taken for
+        // it should IDA ever not make that call.
+        const uint64 edited = m_editedAt;
+        m_editedAt = 0;
+        if ( edited != 0 && GetTickCount64() - edited < 1000 )
+        {
+            diag("syscalls: refresh after Ctrl+E skipped");
+            return ALL_CHANGED;
+        }
         std::vector<SyscallEvent> calls;
         std::vector<qstring> decoded;
         bool cancelled = false;
+        // Refresh is the list's own command, not an action:
+        // ui_preprocess_action does not read the settings again for it.
+        reload_settings_if_changed();
         if ( m_mgr == nullptr || !m_mgr->is_active()
           || !list_syscalls(m_mgr, &calls, &cancelled) || cancelled )
-            return cbret_t(n, NOTHING_CHANGED);
+            return NOTHING_CHANGED;
         // Saved only when the decode ran to the end: a failed one leaves
         // every row blank, which would then be kept as the final answer.
         // With syscalls_decode_all off, saved undecoded, as asked.
@@ -119,7 +179,11 @@ namespace idattd
         restamp(std::move(calls));
         m_decoded = std::move(decoded);
         reset_rows();
-        return cbret_t(n, ALL_CHANGED);
+        // The same rows, as far as the new list goes.
+        if ( sel != nullptr )
+            sel->erase(std::remove_if(sel->begin(), sel->end(),
+                                      [&](size_t n) { return n >= m_rows.size(); }), sel->end());
+        return ALL_CHANGED;
     }
 
     //=======================================================================
@@ -145,12 +209,20 @@ namespace idattd
         bool cancelled = false;
         if ( load_syscalls(&calls, &decoded) )
         {
-            msg("[ida-ttd] %d syscall(s), as saved in the database; Refresh (Ctrl+U) in the list "
-                "rebuilds it.\n", (int)calls.size());
-            // Saved undecoded while syscalls_decode_all was off, and it is on
-            // now: decode them, as a fresh list would be.
             const bool none = std::all_of(decoded.begin(), decoded.end(),
                                           [](const qstring &d) { return d.empty(); });
+            // A list saved decoded is shown so with the setting off too: the
+            // setting saves the time decoding takes, and that time is spent.
+            // Said here, since the setting reads as if it hid them.
+            if ( !settings().syscalls_decode_all && !none )
+                msg("[ida-ttd] %d syscall(s), as saved in the database, with the arguments decoded "
+                    "when it was made; Refresh (Ctrl+U) in the list makes it again without "
+                    "decoding them (the syscalls_decode_all setting is off).\n", (int)calls.size());
+            else
+                msg("[ida-ttd] %d syscall(s), as saved in the database; Refresh (Ctrl+U) in the list "
+                    "rebuilds it.\n", (int)calls.size());
+            // Saved undecoded while syscalls_decode_all was off, and it is on
+            // now: decode them, as a fresh list would be.
             if ( settings().syscalls_decode_all && none && !calls.empty() )
             {
                 std::vector<qstring> now;

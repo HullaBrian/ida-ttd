@@ -6,6 +6,7 @@
 #include "core/backend_registry.h"
 #include "core/diag.h"
 #include "debugger/registers.h"
+#include "plugin/settings.h"
 
 namespace idattd
 {
@@ -174,6 +175,17 @@ namespace idattd
             {
                 TWidget *w = va_arg(va, TWidget *);
                 p->widget_closing(w);
+                break;
+            }
+            case ui_preprocess_action:
+            {
+                // A setting changed in the Settings Editor applies to the
+                // next TTD command, not only after the next stop (where
+                // do_after_stop reads them again). A stat of ida-config.json
+                // when nothing changed.
+                const char *name = va_arg(va, const char *);
+                if ( name != nullptr && strncmp(name, "idattd:", 7) == 0 )
+                    reload_settings_if_changed();
                 break;
             }
             default:

@@ -70,27 +70,38 @@ namespace idattd
     // refused for a listing of another recording. A listing that lists
     // again (Refresh) hands the new rows to restamp(), which also stamps
     // them with the recording replayed now.
-    template <class Row>
-    class ListingChooser : public chooser_t
+    //
+    // ListingChooser is the one-row-selected kind (chooser_t), and
+    // MultiListingChooser the kind where several rows can be selected
+    // (chooser_multi_t, whose callbacks take the selection); ListingBase
+    // holds what they share.
+    //
+    // Note for edit(): IDA calls refresh() right after an edit that returns
+    // ALL_CHANGED (measured in 9.5), and with NOTHING_CHANGED it does not
+    // draw the rows again, so a listing whose refresh() lists again from the
+    // recording has to tell that call from the user's (SyscallChooser).
+    template <class Row, class Base>
+    class ListingBase : public Base
     {
     public:
-        size_t  idaapi get_count() const override { return m_rows.size(); }
-        cbret_t idaapi enter(size_t n) override
-        {
-            if ( n < m_rows.size() )
-                travel_to(m_mgr, position_of(m_rows[n]), m_made);
-            return cbret_t(n, NOTHING_CHANGED);
-        }
+        size_t idaapi get_count() const override { return m_rows.size(); }
 
     protected:
         // 'fixed_title' for a listing with one window (it is then not made
         // unique); else nullptr and set_unique_title() in the constructor.
-        ListingChooser(TraceManager *mgr, uint32 flags, int columns, const int *widths,
-                       const char *const *header, const char *fixed_title,
-                       std::vector<Row> &&rows = {})
-            : chooser_t(flags, columns, widths, header, fixed_title),
+        ListingBase(TraceManager *mgr, uint32 flags, int columns, const int *widths,
+                    const char *const *header, const char *fixed_title,
+                    std::vector<Row> &&rows)
+            : Base(flags, columns, widths, header, fixed_title),
               m_mgr(mgr), m_rows(std::move(rows))
         {
+        }
+
+        // Travel to row n's position_of(), unless it is past the end.
+        void travel_to_row(size_t n)
+        {
+            if ( n < m_rows.size() )
+                travel_to(m_mgr, position_of(m_rows[n]), m_made);
         }
 
         // Where enter() travels for a row. A listing whose double-click does
@@ -108,7 +119,7 @@ namespace idattd
         {
             m_title = text;
             make_title_unique(&m_title);
-            title = m_title.c_str();
+            this->title = m_title.c_str();
         }
 
         // New rows, listed again from the recording replayed now.
@@ -118,19 +129,61 @@ namespace idattd
             m_made = RecordingStamp{};
         }
 
-        // del() for a listing whose rows can be dropped from view.
-        cbret_t erase_row(size_t n)
-        {
-            if ( n < m_rows.size() )
-                m_rows.erase(m_rows.begin() + n);
-            // A bare ALL_CHANGED would convert to cbret_t(1, ...) and select row 1.
-            return cbret_t(adjust_last_item(n), ALL_CHANGED);
-        }
-
         TraceManager     *m_mgr;
         RecordingStamp    m_made;       // the recording the rows come from
         std::vector<Row>  m_rows;       // frozen snapshot
         qstring           m_title;      // set_unique_title's
+    };
+
+    // (Its base depends on Row, so the names chooser_t declares are written
+    // out with chooser_t:: here.)
+    template <class Row>
+    class ListingChooser : public ListingBase<Row, chooser_t>
+    {
+    public:
+        chooser_t::cbret_t idaapi enter(size_t n) override
+        {
+            this->travel_to_row(n);
+            return chooser_t::cbret_t(n, chooser_t::NOTHING_CHANGED);
+        }
+
+    protected:
+        ListingChooser(TraceManager *mgr, uint32 flags, int columns, const int *widths,
+                       const char *const *header, const char *fixed_title,
+                       std::vector<Row> &&rows = {})
+            : ListingBase<Row, chooser_t>(mgr, flags, columns, widths, header, fixed_title, std::move(rows))
+        {
+        }
+
+        // del() for a listing whose rows can be dropped from view.
+        chooser_t::cbret_t erase_row(size_t n)
+        {
+            if ( n < this->m_rows.size() )
+                this->m_rows.erase(this->m_rows.begin() + n);
+            // A bare ALL_CHANGED would convert to cbret_t(1, ...) and select row 1.
+            return chooser_t::cbret_t(this->adjust_last_item(n), chooser_t::ALL_CHANGED);
+        }
+    };
+
+    // Enter travels to the first selected row's position.
+    template <class Row>
+    class MultiListingChooser : public ListingBase<Row, chooser_multi_t>
+    {
+    public:
+        chooser_multi_t::cbres_t idaapi enter(sizevec_t *sel) override
+        {
+            if ( sel != nullptr && !sel->empty() )
+                this->travel_to_row(sel->front());
+            return chooser_multi_t::NOTHING_CHANGED;
+        }
+
+    protected:
+        MultiListingChooser(TraceManager *mgr, uint32 flags, int columns, const int *widths,
+                            const char *const *header, const char *fixed_title,
+                            std::vector<Row> &&rows = {})
+            : ListingBase<Row, chooser_multi_t>(mgr, flags, columns, widths, header, fixed_title, std::move(rows))
+        {
+        }
     };
 
     // A non-modal "Timeline" chooser listing notable trace positions
@@ -236,8 +289,9 @@ namespace idattd
     };
 
     // The syscalls the recording made, with their result and arguments.
-    // Enter time-travels to the call.
-    class SyscallChooser : public ListingChooser<SyscallEvent>
+    // Enter time-travels to the call. Several rows can be selected, for
+    // Ctrl+E.
+    class SyscallChooser : public MultiListingChooser<SyscallEvent>
     {
     public:
         // 'decoded' lines up with 'calls': each call's arguments by name, or
@@ -246,10 +300,11 @@ namespace idattd
                        std::vector<qstring> &&decoded);
 
         void    idaapi get_row(qstrvec_t *cols, int *icon, chooser_item_attrs_t *attrs, size_t n) const override;
-        // Ctrl+E: decode one call that was not (the decoding was stopped).
-        cbret_t idaapi edit(size_t n) override;
+        // Ctrl+E: decode the selected calls that are not (the decoding was
+        // stopped, or the syscalls_decode_all setting is off).
+        cbres_t idaapi edit(sizevec_t *sel) override;
         // Refresh (Ctrl+U): list and decode them again from the recording.
-        cbret_t idaapi refresh(ssize_t n) override;
+        cbres_t idaapi refresh(sizevec_t *sel) override;
 
     private:
         Position position_of(const SyscallEvent &r) const override { return r.pos; }
@@ -259,6 +314,8 @@ namespace idattd
         std::vector<qstring>       m_decoded;
         // The registers of each undecoded call (reset_rows).
         std::vector<std::optional<SyscallArgs>> m_args;
+        // GetTickCount64() when edit() last decoded, for refresh(); 0: none.
+        uint64 m_editedAt = 0;
     };
 
     // Code the program wrote and then ran, one row per executed address.

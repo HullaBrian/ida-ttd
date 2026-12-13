@@ -88,11 +88,10 @@ All keyboard shortcuts: [Shortcuts](https://github.com/HullaBrian/ida-ttd/wiki/F
 
 ## Future Work/Ideas
 - Function/memory query language
-- YARA-like integration to search for bytes in recordings
+- YARA rules over recordings (conditions over several patterns; `Find bytes...` searches for one)
 - Linux/Mac support for Sogen recordings (MS recordings will never work unless there's official support from Microsoft)
 - Multi-Process Correlation (likely would only work with MS TTD... for now...)
 - Speakeasy TTD backend
-- Terminal output view which would show the state of stdout (and MAYBE stdin) at the location IDA is navigated to
 - PCAP correlation
     - Unsure how possible this is, but it may be useful to correlate packets from a PCAP with a TTD trace and
       locate where/when certain things were transmitted/received
