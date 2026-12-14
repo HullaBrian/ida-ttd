@@ -1,0 +1,111 @@
+name: Sogen backend
+
+# Builds Sogen at msbuild/sogen.pin and the Sogen backend against it, so a
+# change to the backend is compiled before release time. Sogen takes about
+# 8 minutes to build when its libraries are not cached, so this runs only
+# for changes to what the backend's own build reads: its sources, the
+# headers it shares with the rest of ida-ttd, its project, the pin and the
+# build script. A change elsewhere (the plugin, the MS backend, docs)
+# starts nothing here; build.yml covers those. Run it by hand
+# (workflow_dispatch) to check anything else, such as a Visual Studio
+# update.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/backend-sogen/**"
+      - "src/abi/ida_ttd_backend.h"
+      - "src/common/byte_search.h"
+      - "src/common/write_scans.h"
+      - "src/common/local_path.h"
+      - "msbuild/backend-sogen.vcxproj"
+      - "msbuild/sogen.pin"
+      - "scripts/sogen_build.ps1"
+      - ".github/workflows/sogen-backend.yml"
+  pull_request:
+    # The same list as for push.
+    paths:
+      - "src/backend-sogen/**"
+      - "src/abi/ida_ttd_backend.h"
+      - "src/common/byte_search.h"
+      - "src/common/write_scans.h"
+      - "src/common/local_path.h"
+      - "msbuild/backend-sogen.vcxproj"
+      - "msbuild/sogen.pin"
+      - "scripts/sogen_build.ps1"
+      - ".github/workflows/sogen-backend.yml"
+  workflow_dispatch:
+
+# A newer push supersedes a build still running for the same branch.
+concurrency:
+  group: sogen-backend-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      # No submodules: the backend needs none of ida-ttd's (it never sees
+      # the IDA SDK).
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Read the Sogen pin
+        id: pin
+        shell: pwsh
+        run: |
+          $pin = @{}
+          foreach ($line in Get-Content msbuild\sogen.pin) {
+            if ($line -match '^\s*([a-z]+)\s*=\s*(.+?)\s*$') { $pin[$Matches[1]] = $Matches[2] }
+          }
+          "repo=$($pin.repository -replace '^https://github.com/', '')" >> $env:GITHUB_OUTPUT
+          "commit=$($pin.commit)" >> $env:GITHUB_OUTPUT
+
+      # Some of Sogen's dependencies have paths past MAX_PATH.
+      - name: Allow long paths
+        run: git config --global core.longpaths true
+
+      - name: Check out Sogen
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ steps.pin.outputs.repo }}
+          ref: ${{ steps.pin.outputs.commit }}
+          submodules: recursive
+          path: sogen
+
+      # The same key as release.yml's, which builds Sogen with the same
+      # script: a cache made here on main is restored by a release run (and
+      # GitHub drops a cache unused for 7 days, so sharing it matters).
+      - name: Cache Sogen's libraries
+        id: sogen-cache
+        uses: actions/cache@v6
+        with:
+          path: sogen-build/artifacts
+          key: sogen-${{ steps.pin.outputs.commit }}-${{ hashFiles('scripts/sogen_build.ps1') }}
+
+      # scripts/sogen_build.ps1 sets up the MSVC environment itself; CMake's
+      # Ninja generator needs ninja on PATH. With the libraries cached it
+      # only links the backend.
+      - name: Build Sogen and the backend
+        shell: pwsh
+        run: |
+          python -m pip install --quiet ninja
+          # A hashtable: an array would pass -BackendOnly as a value.
+          $opts = @{}
+          if ('${{ steps.sogen-cache.outputs.cache-hit }}' -eq 'true') { $opts.BackendOnly = $true }
+          New-Item -ItemType Directory -Force sogen-build | Out-Null
+          & .\scripts\sogen_build.ps1 -Snapshot sogen -Build sogen-build @opts
+          if (-not $?) { throw "the Sogen build failed" }
+
+      - name: Upload the backend
+        uses: actions/upload-artifact@v7
+        with:
+          name: ida-ttd-sogen
+          path: build/Release/backends/ida-ttd-sogen.dll
+          retention-days: 7

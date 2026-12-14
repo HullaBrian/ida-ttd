@@ -70,45 +70,32 @@ jobs:
           submodules: recursive
           path: sogen
 
+      # The same key as sogen-backend.yml's, which builds with the same
+      # script: a cache made there on main is restored here.
       - name: Cache Sogen's libraries
         id: sogen-cache
         uses: actions/cache@v6
         with:
           path: sogen-build/artifacts
-          key: sogen-${{ steps.pin.outputs.commit }}-${{ hashFiles('.github/workflows/release.yml') }}
+          key: sogen-${{ steps.pin.outputs.commit }}-${{ hashFiles('scripts/sogen_build.ps1') }}
 
-      # Both targets, always: the backend links windows-ttd.lib and
-      # windows-emulator.lib too, and a stale one with new headers reads
-      # every register as zero. CMake's Ninja build runs the compiler
-      # directly, so it needs vcvars64.bat's environment, set here the way
-      # scripts/sogen_build.ps1 does (ilammy/msvc-dev-cmd, which did it
-      # before, still runs on Node.js 20, which GitHub is retiring).
-      - name: Build Sogen
-        if: steps.sogen-cache.outputs.cache-hit != 'true'
+      # scripts/sogen_build.ps1, as for a local build: the MSVC environment
+      # (vcvars64.bat, set up by the script itself), then Sogen's
+      # windows-ttd and windows-ttd-view, always both (the backend links
+      # windows-ttd.lib and windows-emulator.lib too, and a stale one with
+      # new headers reads every register as zero), then the backend with
+      # -t:Rebuild. With the libraries cached it only links the backend.
+      # CMake's Ninja generator needs ninja on PATH.
+      - name: Build Sogen and the backend
         shell: pwsh
         run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vs) { throw "no Visual Studio with the C++ x64 tools was found" }
-          $env:PATH = (Split-Path -Parent $vswhere) + ';' + $env:PATH
-          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
-          }
           python -m pip install --quiet ninja
-          cmake -S sogen -B sogen-build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo `
-            -DSOGEN_BUILD_STATIC=ON -DSOGEN_BUILD_TOOLS=OFF -DSOGEN_ENABLE_PYTHON_BINDINGS=OFF `
-            -DSOGEN_ENABLE_RUST_CODE=OFF -DSOGEN_DISABLE_FEX=ON -DSOGEN_ENABLE_SDL3=OFF `
-            -DSOGEN_ENABLE_LTO=OFF -DSOGEN_STATIC_CRT=OFF -DSOGEN_ENABLE_SCCACHE=OFF
-          if ($LASTEXITCODE -ne 0) { throw "configuring Sogen failed" }
-          cmake --build sogen-build --target windows-ttd windows-ttd-view
-          if ($LASTEXITCODE -ne 0) { throw "building Sogen failed" }
-
-      - name: Build the Sogen backend
-        shell: pwsh
-        run: |
-          msbuild msbuild\backend-sogen.vcxproj -t:Rebuild -p:Configuration=Release -p:Platform=x64 `
-            "-p:SogenRoot=$env:GITHUB_WORKSPACE\sogen" "-p:SogenBuild=$env:GITHUB_WORKSPACE\sogen-build"
-          if ($LASTEXITCODE -ne 0) { throw "building the Sogen backend failed" }
+          # A hashtable: an array would pass -BackendOnly as a value.
+          $opts = @{}
+          if ('${{ steps.sogen-cache.outputs.cache-hit }}' -eq 'true') { $opts.BackendOnly = $true }
+          New-Item -ItemType Directory -Force sogen-build | Out-Null
+          & .\scripts\sogen_build.ps1 -Snapshot sogen -Build sogen-build @opts
+          if (-not $?) { throw "the Sogen build failed" }
 
       # Its licenses go in the package beside it; its source goes on the
       # release (GPL-2.0 section 3: source offered "from the same place").

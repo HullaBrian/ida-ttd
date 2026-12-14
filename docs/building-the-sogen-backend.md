@@ -8,7 +8,8 @@ produces is therefore a GPL-2.0 binary
 ([modular-backends.md](modular-backends.md) §3). It is not part of
 `ida-ttd.slnx`, so building ida-ttd never needs Sogen. Releases build it from
 the commit in `msbuild/sogen.pin` (`.github/workflows/release.yml`) and ship
-it in the plugin package; `scripts/sogen_dist.py` writes the licenses that go
+it in the plugin package, and `.github/workflows/sogen-backend.yml` builds it
+whenever its own sources change, both through `scripts/sogen_build.ps1`; `scripts/sogen_dist.py` writes the licenses that go
 beside it and the source archive that goes on the release
 ([licensing.md](licensing.md)). A local build goes in the package the same
 way: run `sogen_dist.py` after building, then `package.py`.

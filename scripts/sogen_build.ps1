@@ -3,9 +3,9 @@
 Build Sogen's libraries from a snapshot, then the Sogen backend against them.
 
 .DESCRIPTION
-The local counterpart of the release workflow's Sogen steps
-(.github/workflows/release.yml), with the same CMake options
-(docs/building-the-sogen-backend.md explains them):
+The Sogen build of the release workflow and of sogen-backend.yml, which
+run this script too (and key Sogen's cached libraries on it), and of a
+local build (docs/building-the-sogen-backend.md explains the options):
 
     python scripts\sogen_snapshot.py --git <checkout> --out <snap>
     powershell -File scripts\sogen_build.ps1 -Snapshot <snap> -Build <build> [-FetchedDeps <dir>]

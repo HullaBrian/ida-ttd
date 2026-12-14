@@ -184,10 +184,20 @@ The `v1.0.0` tag push started no run (GitHub recorded no event for it; no
 cause found), so check `gh run list --workflow release.yml` after pushing
 a tag, and if nothing started, run it on the tag by hand:
 `gh workflow run release.yml --ref vX.Y.Z` (the tag-only steps see the tag
-either way). Sogen's libraries are cached per pin and workflow file, and
-GitHub drops a cache unused for 7 days, so most releases rebuild them
-(about 8 minutes; the whole run about 20). `hcli plugin lint` warns "not
-declared as a component" on every suite; that one is expected.
+either way). Both workflows build Sogen through `scripts/sogen_build.ps1`,
+and its libraries are cached per pin and script, a cache shared with
+`sogen-backend.yml` (below). GitHub drops a cache unused for 7 days, so a
+release after a quiet week rebuilds them (about 8 minutes; the whole run
+about 20). `hcli plugin lint` warns "not declared as a component" on every
+suite; that one is expected.
+
+**CI.** `build.yml` builds the solution (Debug and Release) when what it
+reads changes. `sogen-backend.yml` builds Sogen and the Sogen backend, and
+runs only for changes to the backend's own inputs (`src/backend-sogen/`, the
+ABI header, the three shared `src/common/` headers it compiles, its
+`.vcxproj`, the pin, `sogen_build.ps1`): keep that list in step when the
+backend starts reading another file. Anything else can be checked with
+`gh workflow run sogen-backend.yml`.
 
 ## Testing
 
