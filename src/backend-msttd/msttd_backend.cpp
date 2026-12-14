@@ -363,7 +363,7 @@ namespace idattd
         {
             UniqueCursor exec = new_engine_cursor();
             if ( !exec )
-                return;
+                throw std::runtime_error("no engine cursor");   // not done: msttd_parallel says so
             exec->SetDefaultMemoryPolicy(QueryMemoryPolicy::GloballyAggressive);
             // Only ever positioned, never executed, so it serves the reads
             // itself rather than through a second cursor.
@@ -409,7 +409,7 @@ namespace idattd
         {
             UniqueCursor exec = new_engine_cursor();
             if ( !exec )
-                return;
+                throw std::runtime_error("no engine cursor");   // not done: msttd_parallel says so
             exec->SetDefaultMemoryPolicy(QueryMemoryPolicy::GloballyAggressive);
             MsTtdCursor c(this, std::move(exec), UniqueCursor{});
             // The memory of this visit, by 256-byte block: a decoder reads a

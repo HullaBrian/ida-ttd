@@ -221,7 +221,11 @@ namespace idattd
 
                 if ( tgt != BADADDR && seen.insert(tgt).second )
                 {
-                    if ( !define_function_at(tgt) )
+                    // A target outside user space (misdecoded bytes, mostly)
+                    // never gets a segment: it does not keep the scan from
+                    // being remembered, or every stop here would redo it.
+                    const ea_t top = m_is64 ? (ea_t)0x7FFFFFFFFFFFull : (ea_t)0xFFFFFFFFull;
+                    if ( !define_function_at(tgt) && tgt >= 0x10000 && tgt < top )
                         complete = false;
                     defined++;
                 }
@@ -928,7 +932,12 @@ namespace idattd
         show_wait_box("Analyzing function from the trace (Cancel to stop)...");
         Position call_pos;
         ea_t     entry = BADADDR;
-        bool found = m_backend->query_frame_entry(here, tid, MAX_INSN, &call_pos, &entry);
+        bool found;
+        {
+            // Cancel works here too: the backends poll it on this thread.
+            WaitBoxProgress fe("Finding the call that entered this function");
+            found = m_backend->query_frame_entry(here, tid, MAX_INSN, &call_pos, &entry, &fe);
+        }
 
         // This thread's instructions from the call to here at depth zero:
         // nested calls count in and returns out, so only the frame's own

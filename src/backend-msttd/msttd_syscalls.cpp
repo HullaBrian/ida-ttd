@@ -775,7 +775,7 @@ namespace idattd
         {
             UniqueCursor cur = new_engine_cursor();
             if ( !cur )
-                return;
+                throw std::runtime_error("no engine cursor");   // not done: msttd_parallel says so
             for ( size_t k = begin; k < end && !stop.load(); k++, done++ )
             {
                 const size_t i = missing[k];

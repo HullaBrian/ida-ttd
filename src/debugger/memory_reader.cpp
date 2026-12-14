@@ -1,6 +1,8 @@
 #include "debugger/memory_reader.h"
 #include "core/diag.h"
 
+#include <algorithm>
+
 namespace idattd
 {
     void MemoryReader::bind(ModuleRegistry *modules)
@@ -90,14 +92,15 @@ namespace idattd
                 const ModuleImage *img = m_modules->image_for(at, pos, base);
                 if ( img == nullptr )
                 {
-                    // To the next module's start, if it is inside the gap.
+                    // To the next module's start, if it is inside the gap:
+                    // the first span above 'at' (sorted by base), found by
+                    // bisection, since this runs for every heap and stack read.
                     size_t skip = gap - g;
-                    for ( const ModuleRegistry::Span &s : m_modules->spans() )
-                        if ( s.base > at && (uint64_t)(s.base - at) < skip )
-                        {
-                            skip = (size_t)(s.base - at);
-                            break;      // sorted by base: the first is nearest
-                        }
+                    const std::vector<ModuleRegistry::Span> &sp = m_modules->spans();
+                    auto next = std::upper_bound(sp.begin(), sp.end(), at,
+                        [](ea_t a, const ModuleRegistry::Span &s) { return a < s.base; });
+                    if ( next != sp.end() && (uint64_t)(next->base - at) < skip )
+                        skip = (size_t)(next->base - at);
                     g += skip;
                     continue;
                 }

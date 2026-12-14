@@ -737,6 +737,11 @@ namespace idattd
             QueryResult qr;
             if ( !collect_sites(mgr, spans, &sites, &qr) || qr.cancelled || !mgr->is_active() )
                 return false;   // keep nothing from a sweep that did not finish
+            // Said once per scope: what is past the caps stays unresolved.
+            if ( qr.truncated )
+                msg("[ida-ttd] indirect calls: more call sites ran in %s than are "
+                    "kept (%d); some calls there stay unresolved.\n",
+                    key != 0 ? "this module" : "the memory outside modules", (int)kMaxSites);
             AutoScope &fresh = g_autoScopes[key];
             fresh.sites   = std::move(sites);
             fresh.partial = qr.truncated;

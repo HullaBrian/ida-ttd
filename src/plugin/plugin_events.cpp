@@ -388,6 +388,15 @@ namespace idattd
                 return m_mgr.on_read_registers(tid, clsmask, values);
             }
 
+            case debugger_t::ev_thread_get_sreg_base:
+            {
+                ea_t  *answer     = va_arg(va, ea_t *);
+                thid_t tid        = va_argi(va, thid_t);
+                int    sreg_value = va_arg(va, int);
+                va_arg(va, qstring *);
+                return m_mgr.on_get_sreg_base(answer, tid, sreg_value);
+            }
+
             case debugger_t::ev_get_memory_info:
             {
                 meminfo_vec_t *ranges = va_arg(va, meminfo_vec_t *);

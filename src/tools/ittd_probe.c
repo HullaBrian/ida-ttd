@@ -1022,13 +1022,21 @@ int main(int argc, char **argv)
         r.start = mods[m].base;
         r.end   = mods[m].base + mods[m].size;
         printf("\nindirect calls in %s\n", mods[m].name);
+        /* ITTD_PROBE_INDIRECT_ALL=1: all of user space instead, which is
+           what one sweep for every module would cost and return. */
+        if ( getenv("ITTD_PROBE_INDIRECT_ALL") != NULL )
+        {
+            r.start = 0x10000;
+            r.end   = 0x7FFFFFFFFFFFull;
+            printf("  (all of user space)\n");
+        }
         t0 = now_ms();
         api->query_indirect(B, &r, 1, 0, NULL, 0, &n, &trunc, NULL);
         n_cap = n;
         tg = (ittd_call_target *)calloc(n ? n : 1, sizeof(ittd_call_target));
         api->query_indirect(B, &r, 1, 0, tg, n, &n, &trunc, NULL);
         clamp_count(&n, n_cap);
-        printf("  %zu edge(s), %.1f ms\n", n, now_ms() - t0);
+        printf("  %zu edge(s)%s, %.1f ms\n", n, trunc ? " (truncated)" : "", now_ms() - t0);
         for ( k = 0; k < n && k < 5; k++ )
         {
             printf("  %llx -> %llx  x%llu  first %s\n", (unsigned long long)tg[k].site,

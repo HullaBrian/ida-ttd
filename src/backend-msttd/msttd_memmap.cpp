@@ -230,14 +230,12 @@ namespace idattd
             order[i] = i;
         std::stable_sort(order.begin(), order.end(),
                          [&](size_t a, size_t b) { return slots[a].call < slots[b].call; });
-        std::atomic<bool> made{ false };
         const bool complete = msttd_parallel(slots.size(), 8, progress,
             [&](size_t begin, size_t end, std::atomic<size_t> &done, const std::atomic<bool> &stop)
         {
             UniqueCursor cur = new_engine_cursor();
             if ( !cur )
-                return;
-            made = true;
+                throw std::runtime_error("no engine cursor");   // not done: msttd_parallel says so
 
             for ( size_t n = begin; n < end && !stop.load(); n++, done++ )
             {
@@ -303,9 +301,7 @@ namespace idattd
         // Cancelled, no answer is given: the slots not reached would read
         // as searched and not found. The callers check their own Cancel
         // before they fall back to anything.
-        if ( !complete )
-            return false;
-        return slots.empty() || made.load();
+        return complete;
     }
 
     // What the census replay settled for the map (see SyscallCensus).
@@ -657,7 +653,7 @@ namespace idattd
                 UniqueCursor cur = new_engine_cursor();
                 UniqueCursor readback;      // recover_by_readback's, kept apart from 'cur'
                 if ( !cur )
-                    return;
+                    throw std::runtime_error("no engine cursor");   // not done: msttd_parallel says so
                 for ( size_t k = begin; k < end && !stop.load(); k++, done++ )
                 {
                     Rec &rc = st.recs[todo[k]];

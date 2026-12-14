@@ -115,6 +115,11 @@ namespace idattd
         a.only(c == "runto" ? 1 : 0, { "back", "backward", "backwards", "timeout=" });
         const bool back = a.back();
         const int timeout = timeout_of(a);
+        // A movement starts only from a stop: one sent while the last is
+        // still running (its wait timed out) would be dropped, and the wait
+        // below would report the earlier movement's stop as this one's.
+        if ( mgr().is_navigating() || get_process_state() != DSTATE_SUSP )
+            fail("the replay is moving or not stopped; try again when it stops ('wait')");
         if ( c == "step" )
             back ? request_step_into_backwards() : request_step_into();
         else if ( c == "over" )
@@ -145,7 +150,8 @@ namespace idattd
         need_session();
         a.only(1, { "timeout=" });
         const int timeout = timeout_of(a);
-        mgr().set_next_position(position_arg(a.at(0)));
+        if ( !mgr().set_next_position(position_arg(a.at(0))) )
+            fail("the replay is moving or not stopped; try again when it stops");
         request_continue_process();
         run_requests();
         wait_stop(timeout, out);

@@ -155,7 +155,8 @@ namespace idattd
     // to 'done' per item and returns early once 'stop' is set. At least
     // 'min_per_worker' items a worker, since a cursor costs something to
     // make. Progress and Cancel through 'progress' from the calling thread.
-    // An exception from 'work' ends that worker only. Returns false when
+    // An exception from 'work' ends that worker only, and is how a worker
+    // that cannot start (no engine cursor) says so. Returns false when
     // cancelled, or when a worker threw (its items were not done).
     using ParallelWork = std::function<void(size_t begin, size_t end, std::atomic<size_t> &done,
                                             const std::atomic<bool> &stop)>;

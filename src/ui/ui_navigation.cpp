@@ -33,7 +33,8 @@ namespace idattd
     {
         if ( mgr == nullptr || !mgr->is_active() || !p.is_valid() )
             return;
-        mgr->set_next_position(p);
+        if ( !mgr->set_next_position(p) )
+            return;
         request_continue_process();
         run_requests();
     }

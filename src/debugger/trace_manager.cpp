@@ -480,6 +480,45 @@ namespace idattd
         return DRC_OK;
     }
 
+    // The base of a segment register, for operands like gs:[60h]: the
+    // thread's TEB for the one Windows points at it (GS in a 64-bit
+    // program, FS in a 32-bit one), 0 for every other selector, as IDA's own
+    // Windows debugger answers. Matched by selector value, which is what IDA
+    // passes: in a 64-bit program GS and DS share 0x2B, and IDA's debugger
+    // gives the TEB for both alike.
+    ssize_t TraceManager::on_get_sreg_base(ea_t *answer, thid_t tid, int sreg_value)
+    {
+        if ( !m_cursor || m_navigating || answer == nullptr )
+            return DRC_FAILED;
+        const uint32_t t = tid == NO_THREAD ? (uint32_t)current_tid() : (uint32_t)tid;
+        ittd_regs r{};
+        bool ok = t == (uint32_t)current_tid()
+                ? m_cursor->read_registers(&r)
+                : m_cursor->read_thread_registers(t, &r);
+        if ( !ok || (r.have & ITTD_REGS_SEG) == 0 )
+            return DRC_FAILED;
+        const uint16_t tls = r.seg[m_is64 ? ITTD_SEG_GS : ITTD_SEG_FS];
+        if ( (uint16_t)sreg_value != tls )
+        {
+            *answer = 0;
+            return DRC_OK;
+        }
+        // Sogen's registers carry the base itself; Microsoft TTD's do not,
+        // and its thread list has the TEBs (the 32-bit one for a 32-bit
+        // program).
+        uint64_t base = m_is64 ? r.gs_base : r.fs_base;
+        if ( base == 0 )
+        {
+            for ( const ThreadInfo &ti : m_cursor->live_threads() )
+                if ( ti.tid == t )
+                    base = m_is64 ? ti.teb : (ti.teb32 != 0 ? ti.teb32 : ti.teb);
+        }
+        if ( base == 0 )
+            return DRC_FAILED;
+        *answer = (ea_t)base;
+        return DRC_OK;
+    }
+
     void TraceManager::begin_fork_draft()
     {
         m_draft        = ForkDraft{};
@@ -1143,8 +1182,24 @@ namespace idattd
     //=======================================================================
     // UI helpers
     //=======================================================================
-    void TraceManager::set_next_position(const Position &p)
+    // A request is taken down by the resume IDA sends for it, which comes
+    // only while the process is suspended and not moving. Queued at any
+    // other time it would wait for the user's next F7 and be carried out
+    // instead of the step.
+    bool TraceManager::can_queue_request() const
     {
+        if ( m_navigating || get_process_state() != DSTATE_SUSP )
+        {
+            msg("[ida-ttd] the replay is moving; try again when it stops.\n");
+            return false;
+        }
+        return true;
+    }
+
+    bool TraceManager::set_next_position(const Position &p)
+    {
+        if ( !can_queue_request() )
+            return false;
         m_pending          = PendingRequest{};
         m_pending.kind     = Request::GotoPosition;
         m_pending.position = p;
@@ -1155,6 +1210,7 @@ namespace idattd
             show_wait_box("HIDECANCEL\nGoing to position %s...", format_position(p).c_str());
             m_travelWait = true;
         }
+        return true;
     }
 
     void TraceManager::end_travel_wait()
@@ -1186,7 +1242,7 @@ namespace idattd
 
     void TraceManager::queue_request(Request kind, bool forward, ea_t address)
     {
-        if ( !need_session(m_cursor) )
+        if ( !need_session(m_cursor) || !can_queue_request() )
             return;
         m_pending         = PendingRequest{};
         m_pending.kind    = kind;
@@ -1251,7 +1307,8 @@ namespace idattd
             return;
         }
 
-        set_next_position(p);
+        if ( !set_next_position(p) )
+            return;
         request_continue_process();
         run_requests();
     }

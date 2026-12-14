@@ -93,7 +93,9 @@ namespace idattd
                   // registers to run out of. Without these IDA refused data
                   // breakpoints before passing them on.
                   | DBG_FLAG_ANYSIZE_HWBPT
-                  | DBG_HAS_CHECK_BPT;
+                  | DBG_HAS_CHECK_BPT
+                  // fs:/gs: operands resolve to the TEB.
+                  | DBG_HAS_THREAD_GET_SREG_BASE;
 
         dbg.regclasses         = g_reg_classes;
         dbg.default_regclasses = REGCLASS_GENERAL;

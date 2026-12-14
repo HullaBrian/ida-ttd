@@ -103,6 +103,7 @@ namespace idattd
         ssize_t on_read_memory(size_t *nbytes, ea_t ea, void *buffer, size_t size);
         ssize_t on_get_memory_info(meminfo_vec_t *ranges);
         ssize_t on_read_registers(thid_t tid, int clsmask, regval_t *values);
+        ssize_t on_get_sreg_base(ea_t *answer, thid_t tid, int sreg_value);
         ssize_t on_rebase_if_required_to(ea_t new_base);
         ssize_t on_resume(debug_event_t *event);
         const qstring &last_resume() const { return m_lastResume; }
@@ -135,7 +136,7 @@ namespace idattd
         // Travel to 'p' at the next resume. Shows a wait box until the stop
         // there is fully processed (end_travel_wait), which can take seconds
         // because a backend may rebuild the state only when it is first read.
-        void                       set_next_position(const Position &p);
+        bool                       set_next_position(const Position &p);
         void                       end_travel_wait();
         void                       goto_position();
         void                       request_single_step(bool forward);
@@ -237,6 +238,7 @@ namespace idattd
         // Replace the pending request with 'kind' and have IDA resume to carry
         // it out. Warns and does nothing without a session.
         void   queue_request(Request kind, bool forward, ea_t address = BADADDR);
+        bool   can_queue_request() const;
 
         thid_t current_tid() const;
         ea_t   program_counter() const;
