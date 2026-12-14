@@ -13,8 +13,8 @@ beside it and the source archive that goes on the release
 ([licensing.md](licensing.md)). A local build goes in the package the same
 way: run `sogen_dist.py` after building, then `package.py`.
 
-The core does not load backends yet (that is phase 4 of the plan). Until it
-does, the backend is exercised with `ittd-probe`, which is in the solution.
+Without IDA, the backend is exercised with `ittd-probe`, which is in the
+solution.
 
 ## The short way
 
@@ -176,7 +176,7 @@ same, so `154088cc` recordings still fork.
 
 `-t:Rebuild` because MSBuild does not notice when Sogen's libraries change --
 neither by name nor by full path -- and would keep a backend linked against
-the old reader. It is one source file.
+the old reader.
 
 ```bat
 msbuild msbuild\backend-sogen.vcxproj -t:Rebuild -p:Configuration=Release -p:Platform=x64 ^
@@ -184,11 +184,12 @@ msbuild msbuild\backend-sogen.vcxproj -t:Rebuild -p:Configuration=Release -p:Pla
 msbuild ida-ttd.slnx -p:Configuration=Release -p:Platform=x64 -m:1
 ```
 
-The backend lands in `build\Release\backends\ida-ttd-sogen.dll`. It goes in
-`ida-ttd\backends\` under the IDA user directory (**TTD > Backends > Install
-the Sogen backend...** puts it there): not the plugin's `plugins\ida-ttd\`,
-which HCLI replaces on upgrade, and not under `plugins\`, since it is not a
-plugin.
+The backend lands in `build\Release\backends\ida-ttd-sogen.dll`. The plugin
+package ships one (`package.py`, after `sogen_dist.py`). To try a build of
+your own instead, put it in `ida-ttd\backends\` under the IDA user directory
+(**TTD > Backends > Install the Sogen backend...** puts it there), which is
+searched first and wins over the packaged one; not in the plugin's
+`plugins\ida-ttd\`, which HCLI replaces on upgrade.
 
 ## 3. Probe a trace
 

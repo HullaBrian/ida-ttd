@@ -17,6 +17,7 @@ layout is the installed layout:
     ida-ttd-data/                   API metadata, found beside ida-ttd.dll
     ida-ttd-python/                 the ida_ttd module, found beside ida-ttd.dll
     LICENSE, THIRD-PARTY-NOTICES.txt, README.md
+    LICENSES/GPL-2.0-only.txt       the other license of the dual license
     ida-ttd-loader-setup/           a component: a PLUGIN_FIX plugin that
         ida-plugin.json             copies ttd-loader.dll into $IDAUSR/loaders/
         ida-ttd-loader-setup.dll    as IDA starts, since HCLI can install
@@ -79,6 +80,9 @@ def main():
         ("ida-ttd.dll", build / "ida-ttd.dll"),
         ("ida-ttd-backends/ida-ttd-msttd.dll", build / "backends" / "ida-ttd-msttd.dll"),
         ("LICENSE", REPO / "LICENSE"),
+        # The plugin is Apache-2.0 OR GPL-2.0-only: both texts go with it
+        # (and the README links to this one).
+        ("LICENSES/GPL-2.0-only.txt", REPO / "LICENSES" / "GPL-2.0-only.txt"),
         ("THIRD-PARTY-NOTICES.txt", REPO / "THIRD-PARTY-NOTICES.txt"),
         ("README.md", REPO / "README.md"),
         (SETUP + "/" + SETUP + ".dll", build / (SETUP + ".dll")),

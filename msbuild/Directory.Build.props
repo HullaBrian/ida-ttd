@@ -14,9 +14,9 @@
     <IdaSdkDir>$(RepoRoot)ida-sdk\src</IdaSdkDir>
     <PackagesDir>$(RepoRoot)packages</PackagesDir>
 
-    <!-- The TTD Replay SDK version. This is the single place it is written:
-         packages.config next to this file pins the same version for restore,
-         and CI reads it from there. -->
+    <!-- The TTD Replay SDK version, for the build. packages.config next to
+         this file pins it again for restore, and CI reads it from there:
+         change both together. -->
     <TTDApiVersion>0.9.5</TTDApiVersion>
     <TTDReplaySdkProps>$(PackagesDir)\Microsoft.TimeTravelDebugging.Apis.$(TTDApiVersion)\build\native\Microsoft.TimeTravelDebugging.Apis.props</TTDReplaySdkProps>
   </PropertyGroup>

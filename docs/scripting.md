@@ -374,7 +374,7 @@ returns the same JSON as a string.
   `root=DIR` (the emulation root, where it is elsewhere on this machine),
   `host` (consent to replay a host recording), `strict`, and `anyregistry`
   (replay with hives that are not the recording's). Any other word is an
-  error, so a misspelt option is not silently ignored.
+  error, so a misspelled option is not silently ignored.
 - **Answers** are JSON objects with `"ok"`; a failure also carries `"error"`.
   Addresses and positions are strings (`"0x..."`, or the backend's own position
   text), so 64-bit values survive a JSON reader that uses doubles. Each
@@ -383,8 +383,12 @@ returns the same JSON as a string.
   at a time: a second `drv.open` closes the first, and a Python `Recording`
   whose handle is no longer the open one raises instead of driving the new
   recording.
-- **Lists** stop at a `MAX` argument (default 0x200 entries, written `200`, as
-  every number is hex) and say how many there were in `count`.
+- **Lists** stop at a `MAX` argument and say how many there were in `count`.
+  A `MAX` given is hex, as every number is; left out, the default depends on
+  the command: 200 entries for most listings, 50 for `an.syscalls`,
+  `an.selfmod`, `an.strings`, `an.buffers`, `an.bytes` and `an.calltree`,
+  40 for `an.trace` and `an.memmap`, 400 for `segments` and
+  100000 for `an.terminal` (all decimal).
 
 ### A recording without a session: drv.*
 
@@ -399,7 +403,8 @@ in-process, headless or not:
 | `drv.modules`, `drv.threads [live]`, `drv.timeline [MAX]` | enumeration |
 | `drv.seek POS\|first\|last`, `drv.pos` | the cursor |
 | `drv.step`, `drv.over`, `drv.out`, `drv.run`, `drv.runto EA` | movement, each `[back]` |
-| `drv.bp EA...` | replace the execute breakpoints |
+| `drv.bp EA\|EA:SIZE:rwx ...` | replace the breakpoints: an execute breakpoint at EA, or a watchpoint over SIZE bytes for any of `r`ead, `w`rite, e`x`ecute |
+| `drv.insns [N]` | the next N instructions on the cursor's thread |
 | `drv.regs`, `drv.read EA [SIZE]` | state at the cursor; unknown bytes are `??` |
 | `drv.accesses LO HI [rwx] [MAX]`, `drv.calls EA [MAX]`, `drv.indirect LO HI [jumps]`, `drv.exceptions`, `drv.syscalls [MAX]`, `drv.map [MAX]`, `drv.symbols BASE [MAX]` | whole-trace queries |
 | `drv.close` | |
@@ -432,14 +437,23 @@ given here instead of in a dialog.
 | `an.trace EA [MAX]` | find all calls to a function, with arguments and return values |
 | `an.memmap [MAX] [rebuild]` | the session's memory map, the one IDA's segments and the Memory map window use: built (and saved) if the database has none, again with `rebuild`; the regions as they stand at the playhead |
 | `an.calltree [MAX]` | the calls the function at the playhead made during this run of it, nested (depth), from its entry to its return |
-| `an.syscalls [MAX]` | the recording's syscalls (Sogen), with result and first four arguments |
-| `an.selfmod [MAX]` | code the program wrote and then ran (Sogen), with the write and the first run |
+| `an.syscalls [MAX]` | the recording's syscalls, with result and first four arguments |
+| `an.decode [MAX] [file=PATH] [saved]` | decode every syscall's arguments as the Syscalls window does (not saved), with where the time went; `file=` writes every row, `saved` lists the database's rows |
+| `an.selfmod [MAX]` | code the program wrote and then ran, with the write and the first run |
+| `an.regions [MAX]` | the Memory map listing at the playhead |
+| `an.handles [MAX]` | the handles the program opened and closed |
+| `an.origin REG\|mem ADDR [SIZE] [from=POS] [stop]` | where the value at the playhead (or POS) came from, hop by hop; `stop` ends at every computation |
+| `an.origingraph REG\|mem ADDR [SIZE] [from=POS] [max=N]` | every chain at once, as the value origin graph draws it |
+| `an.inputs [POS]` | the values the instruction about to run there read |
+| `an.autocalls EA` | resolve the indirect calls in the function at EA, as a stop does automatically |
+| `an.heat` | count every access by page and slice of time (the memory heatmap) |
 | `an.registry` | where the recording's registry hives are looked for (the chosen folder, `registry\` beside the recording, the emulation root's, `ida-ttd\registry`), whether each holds the recording's own hives, and the folder a replay would use |
-| `an.strings [MIN [MAX]] [registry=DIR] [strict] [host]` | replay the recording (Sogen) and list the strings it had in memory; MIN and MAX in hex |
-| `an.buffers [MAX] [registry=DIR] [strict] [host]` | replay the recording (Sogen) and list the buffers it filled |
+| `an.strings [MIN [MAX]] [registry=DIR] [root=DIR] [strict] [host] [anyregistry] [net]` | replay the recording and list the strings it had in memory; MIN and MAX in hex. The options are for a Sogen recording, which replays in Sogen's emulator |
+| `an.buffers [MAX] [registry=DIR] [root=DIR] [strict] [host] [anyregistry] [net]` | replay the recording and list the buffers it filled |
 | `an.terminal [MAX] [upto]` | the terminal's writes and reads (`chunks`), and `output`, the written text joined; see `s.terminal` |
 | `an.bytes HEX\|TEXT [MAX] [text\|wide] [quick\|thorough] [checks=N] [limit=N]` | every address the bytes appeared at in memory (`hits`: `address`, `first`, `match`, `writer`, `system`, `image`, `start`); see `s.find_bytes` |
 | `switch PATH [TIMEOUT]` | end the session and replay PATH (a fork of the recording) in this database, as the Fork manager's "Switch here" does |
+| `switch.ui PATH` | the same, the way the Fork manager does it: returns at once |
 | `an.forks` | the forks recorded in this database (the Fork manager's graph): path, parent, position, changes |
 | `an.forget PATH` | take a fork out of the graph; its file stays |
 | `an.forkhere` | make the playhead a fork (TTD > Fork here); change it with IDA's own calls (`ida_dbg.set_reg_val`, `ida_dbg.write_dbg_memory`), which only succeed at the fork's position |
@@ -456,6 +470,9 @@ fork's position on or from a new recording's start; scans stay offline),
 recording or fork keeps: any of `r`ead, `w`rite, e`x`ecute), `elevated` (an
 administrator's token, new recordings only) and `log` (Sogen's emulator log
 and the program's console output to the output window).
+
+The `ui.*` commands serve the plugin's own windows (the graphs, the heatmap,
+the call tree, the terminal) and are listed by `help`.
 
 `help` lists every command with its arguments, `backends` lists the loaded
 backend DLLs, and `settings` shows the plugin's settings as it holds them

@@ -277,7 +277,7 @@ positions differently.
 ### Capabilities
 
 `struct Capabilities` in `backend.h`. The core checks before offering a command,
-so an action is never registered that would only apologise. Flags come from §2:
+so an action is never registered that would only apologize. Flags come from §2:
 `access_queries`, `call_queries`, `mapping_changes`, `syscalls`,
 `recorded_exports`, `cheap_seek`, `reverse_step`.
 
