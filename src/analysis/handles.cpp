@@ -506,10 +506,14 @@ namespace idattd
                 r.cancelled = true;
                 return r;
             }
+            // 0 when the value was not recovered (a handle is never 0).
             auto value_of = [&](int slot) -> uint64_t
             {
                 return slot >= 0 && (size_t)slot < values.size() && values[slot].has_value() ? *values[slot] : 0;
             };
+            // Opens whose handle could not be recovered, so far: a later
+            // close of an unknown handle may be one of theirs.
+            size_t missed = 0;
 
             // ---- 3: opened and closed, in order --------------------------------
             std::map<uint64_t, size_t> live;            // handle -> its record
@@ -528,18 +532,25 @@ namespace idattd
                     live.erase(it);
                     return;
                 }
-                // Never seen opened: from before the recording, or its handle
-                // could not be recovered.
+                // Never seen opened: from before the recording, or (once an
+                // open's handle went unrecovered) possibly that open's.
                 HandleRecord hr;
                 hr.handle = h;
-                hr.type   = "(opened before the recording)";
+                hr.type   = missed == 0 ? "(opened before the recording)"
+                                        : "(open not seen, or its handle not recovered)";
                 hr.closed = p;
                 recs.push_back(hr);
             };
             auto open = [&](HandleRecord hr)
             {
+                // Listed with handle 0 (shown as unknown), never matched to
+                // a close.
                 if ( hr.handle == 0 )
+                {
+                    missed++;
+                    recs.push_back(std::move(hr));
                     return;
+                }
                 // A live value reused without a seen close: the newer wins.
                 live[hr.handle] = recs.size();
                 recs.push_back(std::move(hr));

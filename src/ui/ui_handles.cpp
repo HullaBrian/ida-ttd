@@ -37,7 +37,11 @@ namespace idattd
         if ( row(n) == nullptr )
             return;
         const HandleRecord &h = *row(n);
-        cols->at(0).sprnt("0x%llX", (unsigned long long)h.handle);
+        // 0: the call succeeded but its handle could not be recovered.
+        if ( h.handle != 0 )
+            cols->at(0).sprnt("0x%llX", (unsigned long long)h.handle);
+        else
+            cols->at(0) = "?";
         cols->at(1) = h.type;
         cols->at(2) = h.name;
         cols->at(3) = h.opened.is_valid() ? format_position(h.opened) : qstring("before");
@@ -45,8 +49,9 @@ namespace idattd
         cols->at(5) = h.closed.is_valid() ? format_position(h.closed) : qstring("open");
         if ( h.tid != 0 )
             cols->at(6).sprnt("%X", h.tid);
-        // Still open when the recording ended: what the program held on to.
-        if ( attrs != nullptr && h.opened.is_valid() && !h.closed.is_valid() )
+        // Still open when the recording ended: what the program held on to
+        // (unknown for one whose handle was not recovered).
+        if ( attrs != nullptr && h.handle != 0 && h.opened.is_valid() && !h.closed.is_valid() )
             attrs->flags |= CHITEM_BOLD;
     }
 
@@ -56,6 +61,8 @@ namespace idattd
         {
             if ( m_rows[n].closed.is_valid() )
                 travel_to(m_mgr, m_rows[n].closed, m_made);
+            else if ( m_rows[n].handle == 0 )
+                info("This call's handle could not be recovered, so where it was closed is not known.");
             else
                 info("This handle was still open when the recording ended.");
         }

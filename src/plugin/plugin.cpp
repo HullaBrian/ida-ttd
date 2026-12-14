@@ -180,6 +180,7 @@ namespace idattd
         // goes, and a log request still in IDA's queue keeps this DLL mapped.
         backend_log_unloading();
         hide_actions();     // toolbar + actions, if a session was still open
+        coverage_database_closed();
         // After hide_actions(), which closes pseudocode views of runtime code;
         // that needs the Hex-Rays hook.
         term_decompiler();

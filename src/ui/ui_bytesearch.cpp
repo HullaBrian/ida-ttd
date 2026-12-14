@@ -94,6 +94,17 @@ namespace idattd
         return s;
     }
 
+    static bool backend_searches_bytes(TraceManager *mgr)
+    {
+        return mgr != nullptr && mgr->is_active() && mgr->backend() != nullptr
+            && mgr->backend()->capabilities().byte_search;
+    }
+
+    action_state_t idaapi ByteSearchHandler::update(action_update_ctx_t *)
+    {
+        return backend_searches_bytes(mgr()) ? AST_ENABLE : AST_DISABLE;
+    }
+
     int idaapi ByteSearchHandler::activate(action_activation_ctx_t *ctx)
     {
         if ( mgr() == nullptr || !mgr()->is_active() )

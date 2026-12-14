@@ -643,8 +643,12 @@ namespace idattd
     };
 
     // Find every place a series of bytes appeared in memory.
+    // Enabled only for a backend that can search (query_byte_search).
     struct ByteSearchHandler : public TtdAction
-    { int idaapi activate(action_activation_ctx_t *) override; };
+    {
+        int idaapi activate(action_activation_ctx_t *) override;
+        action_state_t idaapi update(action_update_ctx_t *) override;
+    };
 
     // The self-modifying code listing. Enabled only for a backend that can
     // look for it.

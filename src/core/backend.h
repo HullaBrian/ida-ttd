@@ -72,6 +72,9 @@ namespace idattd
         // Strings and buffers can be recovered by replaying the recording
         // (query_strings, query_buffers).
         bool replay_scans     = false;
+        // Bytes can be searched for through the recording's memory
+        // (query_byte_search). No ITTD_CAP bit: the table entry says it.
+        bool byte_search      = false;
     };
 
     // ------------------------------------------------------------- the trace

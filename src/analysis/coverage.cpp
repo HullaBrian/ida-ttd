@@ -432,6 +432,17 @@ namespace idattd
         g_session_cmov_untaken.clear();
     }
 
+    // Left set, the next database's first settle would repaint its paint as
+    // "the other recording's". Not cleared at a session's end: the pending
+    // work is the database's, and settles at its next stop.
+    void coverage_database_closed()
+    {
+        coverage_session_ended();
+        g_repaint_pending = false;
+        g_upgrade_pending = false;
+        g_upgrade_from    = 0;
+    }
+
     bool coverage_function_done(ea_t start)
     {
         if ( in_debug_segment(start) )
@@ -930,6 +941,7 @@ namespace idattd
     // in a hot loop would cost more than the answer is worth.
     static const size_t kCmovMaxTested = 4096;
     static const size_t kCmovBatch     = 256;
+    static const ea_t   kCmovSpan      = 32;    // bytes one query covers (see check_conditional_moves)
 
     // The instruction's condition code as its itype, or 0 when 'ea' holds no
     // conditional move. Only x86 has them in this sense.
@@ -1048,29 +1060,16 @@ namespace idattd
             {
                 QueryResult r;
                 r.ran = true;
-                for ( size_t i = 0; i < moves.size(); i++ )
+                // One move: untaken when every execution was read and none
+                // moved. False when cancelled.
+                auto check_move = [&](Move &m, const std::vector<Access> &runs) -> bool
                 {
-                    if ( p != nullptr )
-                    {
-                        if ( p->cancelled() )
-                        {
-                            r.cancelled = true;
-                            break;
-                        }
-                        p->report(uint32_t(i * 100 / moves.size()));
-                    }
-                    Move &m = moves[i];
-                    std::vector<Access> runs;
-                    QueryResult q = backend->query_accesses(m.ea, m.ea + 1, ACCESS_EXEC, PositionRange{},
-                                                            &runs, nullptr);
-                    if ( !q.ran || q.truncated )
-                        continue;                   // unknown: counts as moved
                     std::vector<Position> at;
                     for ( const Access &a : runs )
                         if ( a.kind == ACCESS_EXEC && a.pc == m.ea )
                             at.push_back(a.pos);
                     if ( at.empty() || at.size() > kCmovMaxTested )
-                        continue;
+                        return true;
 
                     // Untaken only when every execution was read and none
                     // moved. The registers at an execution's position are
@@ -1080,10 +1079,7 @@ namespace idattd
                     for ( size_t k = 0; k < at.size() && !moved && all_read; k += kCmovBatch )
                     {
                         if ( p != nullptr && p->cancelled() )
-                        {
-                            r.cancelled = true;
-                            return r;
-                        }
+                            return false;
                         std::vector<Position> chunk(at.begin() + k,
                                                     at.begin() + std::min(k + kCmovBatch, at.size()));
                         std::vector<ittd_regs> regs;
@@ -1108,6 +1104,38 @@ namespace idattd
                         }
                     }
                     m.untaken = all_read && !moved;
+                    return true;
+                };
+
+                // Moves close together share one query, their executions
+                // told apart by pc: a function's cmovs often come in runs.
+                // At most kCmovSpan bytes a query, so one does not list
+                // every execution of a loop body. Cancel reaches into each.
+                std::sort(moves.begin(), moves.end(),
+                          [](const Move &x, const Move &y) { return x.ea < y.ea; });
+                for ( size_t i = 0; i < moves.size(); )
+                {
+                    size_t j = i + 1;
+                    while ( j < moves.size() && moves[j].ea - moves[i].ea < kCmovSpan )
+                        j++;
+                    StageSink qs(p, uint32_t(i * 100 / moves.size()), uint32_t(j * 100 / moves.size()));
+                    std::vector<Access> runs;
+                    QueryResult q = backend->query_accesses(moves[i].ea, moves[j - 1].ea + 1, ACCESS_EXEC,
+                                                            PositionRange{}, &runs, &qs);
+                    if ( q.cancelled || qs.cancelled() )
+                    {
+                        r.cancelled = true;
+                        break;
+                    }
+                    // Not run or cut short: unknown, which counts as moved.
+                    if ( q.ran && !q.truncated )
+                        for ( size_t k = i; k < j; k++ )
+                            if ( !check_move(moves[k], runs) )
+                            {
+                                r.cancelled = true;
+                                return r;
+                            }
+                    i = j;
                 }
                 return r;
             });

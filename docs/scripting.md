@@ -107,7 +107,7 @@ session or in the database, and answer at once the next time.
 | `s.origin(what, size, at, through)` | `what`, `value`, `at`, `kind`, `by_pos`, `by_pc`, `insn`, `note` | where a value came from, as of the current position or `at`; see below |
 | `s.origin_graph(what, size, at, max_nodes)` | `nodes` (as `origin`, plus `combined`), `edges` (`from`, `to`, `input`), `truncated` | every chain at once; see below |
 | `s.inputs(at)` | `what`, `value`, `address`, and `reg` or `addr` and `size` | what the instruction about to run at `at` (default: the current position) read |
-| `s.handles(limit)` | `handle`, `type`, `name`, `opened`, `by`, `closed` | every handle the program opened and closed; `opened` is empty for one opened before the recording, `closed` for one still open at the end |
+| `s.handles(limit)` | `handle`, `type`, `name`, `opened`, `by`, `closed` | every handle the program opened and closed; `opened` is empty for one opened before the recording, `closed` for one still open at the end (or whose `handle`, 0, could not be recovered) |
 | `s.memory_map(limit)` | `base`, `size`, `protect`, `type`, `use`, `since` | the address space at the current position |
 | `s.self_modifying(limit)` | `address`, `size`, `written`, `writer`, `first_run`, `runs` | code the program wrote and then ran |
 | `s.strings(min_length, limit)` | `pos`, `address`, `wide`, `text` | every string the program had in memory |

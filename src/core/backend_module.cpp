@@ -469,6 +469,7 @@ namespace idattd
                               && ITTD_HAS(m_api, fork_record) && ITTD_HAS(m_api, fork_close);
         m_caps.replay_scans    = m_caps.replay_scans
                               && ITTD_HAS(m_api, query_strings) && ITTD_HAS(m_api, query_buffers);
+        m_caps.byte_search     = ITTD_HAS(m_api, query_byte_search);
         // The header promises prepare() is called only when the bit is set,
         // so a backend may leave the entry filled but meaningless for a
         // recording that needs no preparation.

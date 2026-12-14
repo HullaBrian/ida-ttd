@@ -178,8 +178,23 @@ namespace idattd
                 return false;
             }
 
+            // The length the server announced, when it did: a body that ends
+            // short of it was cut off.
+            uint64_t announced = 0;
+            {
+                DWORD64 cl = 0;
+                DWORD   cllen = sizeof(cl);
+                if ( WinHttpQueryHeaders(req.h, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
+                                         WINHTTP_HEADER_NAME_BY_INDEX, &cl, &cllen,
+                                         WINHTTP_NO_HEADER_INDEX) )
+                    announced = (uint64_t)cl;
+            }
+
+            // Staged under a name of this process and thread: another IDA
+            // fetching the same PDB must not write into this file while it
+            // is renamed into the store.
             qstring tmp = dest;
-            tmp.append(".part");
+            tmp.cat_sprnt(".%lu.%lu.part", GetCurrentProcessId(), GetCurrentThreadId());
             // qfopen, like the qrename/qunlink below, takes IDA's UTF-8 paths.
             FILE *f = qfopen(tmp.c_str(), "wb");
             if ( f == nullptr )
@@ -195,8 +210,9 @@ namespace idattd
             // PDBs are requested (no .pd_), so the MSF 7.00 magic must lead.
             static const char     kMsfMagic[] = "Microsoft C/C++ MSF 7.00\r\n\x1a" "DS\0\0";
             static const size_t   kMsfMagicSize = 32;
+            static const size_t   kHeadSize = kMsfMagicSize + 12;   // the magic, then BlockSize, FreeBlockMap, NumBlocks
             static const uint64_t kMaxBody = 1ull << 30;   // far above any real PDB
-            char     head[kMsfMagicSize] = { 0 };
+            char     head[kHeadSize] = { 0 };
             uint64_t total = 0;
 
             std::vector<char> buf(64 * 1024);
@@ -219,9 +235,9 @@ namespace idattd
                 }
                 if ( got == 0 )
                     break;                          // end of body
-                if ( total < kMsfMagicSize )
+                if ( total < kHeadSize )
                 {
-                    size_t n = (size_t)qmin((uint64_t)got, kMsfMagicSize - total);
+                    size_t n = (size_t)qmin((uint64_t)got, kHeadSize - total);
                     memcpy(head + total, buf.data(), n);
                 }
                 total += got;
@@ -240,10 +256,26 @@ namespace idattd
             }
             qfclose(f);
 
-            if ( ok && (total < kMsfMagicSize || memcmp(head, kMsfMagic, kMsfMagicSize) != 0) )
+            if ( ok && (total < kHeadSize || memcmp(head, kMsfMagic, kMsfMagicSize) != 0) )
             {
                 *err = "the symbol server's answer is not a PDB";
                 ok = false;
+            }
+            // Whole: as long as announced, and as long as its own header says
+            // (the rule the publics reader applies). A short file in the
+            // store would be taken as cached in every later session.
+            if ( ok )
+            {
+                uint32_t blockSize = 0, numBlocks = 0;
+                memcpy(&blockSize, head + kMsfMagicSize, 4);
+                memcpy(&numBlocks, head + kMsfMagicSize + 8, 4);
+                if ( (announced != 0 && total != announced)
+                  || (uint64_t)numBlocks * blockSize > total + blockSize )
+                {
+                    *err = "the download ended early";
+                    *again = true;
+                    ok = false;
+                }
             }
 
             if ( !ok || qrename(tmp.c_str(), dest.c_str()) != 0 )

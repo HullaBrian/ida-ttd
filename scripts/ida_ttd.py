@@ -215,7 +215,10 @@ def record(program, path, max_instructions=0, args=None, cwd=None, registry=None
     replace=True overwrites a different file already there. 'start' is
     "now", "1970" or a UTC "YYYY-MM-DDTHH:MM:SS", the date the program
     starts at (default: the sogen_start_now setting). Returns
-    {"instructions", "cancelled", "path", "network", "program", "placed"}."""
+    {"instructions", "cancelled", "path", "network", "program", "placed"}.
+
+    No argument can hold a double quote (the command line has no escape for
+    one), so 'args' cannot quote a program argument that has spaces."""
     words = [program, path]
     if max_instructions:
         words.append(max_instructions)
@@ -392,14 +395,16 @@ class Session(object):
                  less often; 0 checks it at every write
         limit    the most addresses the search keeps (and returns); past it
                  the rows are flagged truncated"""
+        # Text goes as the hex of its bytes (what the plugin's text and wide
+        # modes make of it), so it may hold any character, double quotes
+        # included, which a command line cannot carry.
         if isinstance(pattern, (bytes, bytearray)):
             pattern = pattern.hex()
-            text = wide = False
-        words = [pattern, limit]
-        if wide:
-            words.append("wide")
+        elif wide:
+            pattern = pattern.encode("utf-16-le").hex()
         elif text:
-            words.append("text")
+            pattern = pattern.encode("utf-8").hex()
+        words = [pattern, limit]
         if depth in ("quick", "thorough"):
             words.append(depth)
         elif depth != "normal":

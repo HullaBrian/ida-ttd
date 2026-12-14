@@ -49,6 +49,9 @@ namespace idattd
     bool coverage_function_done(ea_t start);
     // The session ended: what it painted in debugger segments went with them.
     void coverage_session_ended();
+    // The database is closing: a repaint or conversion still waiting for a
+    // stop is its own, not the next database's (this DLL stays loaded).
+    void coverage_database_closed();
 
     // Sweep and color one function in the current color, then mark it done.
     // False when it did not complete (no trace, or cancelled); the caller
