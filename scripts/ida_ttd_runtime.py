@@ -533,6 +533,9 @@ def _ask_license(release, target, text):
         from PySide6 import QtWidgets
     except ImportError:
         QtWidgets = None
+    # No QApplication (idat, idalib): a QDialog there is a Qt fatal error.
+    if QtWidgets is not None and QtWidgets.QApplication.instance() is None:
+        QtWidgets = None
     if QtWidgets is None:
         import ida_kernwin
         path = os.path.join(os.path.dirname(target), "WinDbg-license.txt")

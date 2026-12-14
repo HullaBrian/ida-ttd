@@ -180,6 +180,10 @@ namespace idattd
         // First: the download workers hold no IDA state, but must not outlive
         // the session that asked for their work.
         symsrv_shutdown();
+        // A query's worker may still be reading through backends that
+        // on_end below destroys (a fork's parent recordings, for coverage),
+        // and capture_all reads through the session's own: stop it first.
+        stop_running_query();
         // Usually done already (on_exit_process); without it, this is the
         // last chance before the segments go.
         m_kept.capture_all();
@@ -219,6 +223,7 @@ namespace idattd
         m_isForward       = true;
         m_resumeMode      = RESMOD_NONE;
         m_pending         = PendingRequest{};
+        m_continueRun     = PendingRequest{};
         m_pendingBoundary = BOUNDARY_NONE;
         m_pendingNotice.clear();
         m_toldThreads.clear();
@@ -716,6 +721,11 @@ namespace idattd
             warning("Analysis is only available while replaying a trace.");
             return;
         }
+        if ( trace_busy() )
+        {
+            msg("[ida-ttd] function analysis: not started, a trace query or movement is running.\n");
+            return;
+        }
         m_code.analyze_whole_function(m_cursor.get());
     }
 
@@ -723,6 +733,8 @@ namespace idattd
     {
         diag("on_suspended begin");
         DiagTimer diag_timer("on_suspended");
+        // IDA shows the stop, so the next resume is the user's own.
+        m_continueRun = PendingRequest{};
         if ( !m_cursor )
             return;
 
@@ -777,6 +789,12 @@ namespace idattd
             if ( m_modules.range_at(program_counter(), lo, hi) )
                 m_modules.load_pdb(lo, true);
         }
+        // Not while a whole-recording query runs (a stop reported from its
+        // wait box, where on_resume refuses to move): the analyzer asks the
+        // backend for queries of its own, and a backend runs one at a time.
+        // Such a stop is where the cursor already was, so the code there
+        // was laid out at the previous stop.
+        if ( !query_in_progress() )
         {
             DiagTimer t("stop: code layout");
             m_code.on_stop(m_cursor.get(), program_counter());
@@ -815,6 +833,16 @@ namespace idattd
         // IDA's views now show this position's memory.
         m_shownAt       = m_cursor->position();
         m_shownCaptured = false;
+    }
+
+    void TraceManager::capture_kept_now()
+    {
+        if ( !m_cursor || m_navigating )
+            return;
+        // IDA's cache may hold bytes it read before the last change of
+        // memory; the copy hashes what is there now.
+        invalidate_dbgmem_contents(BADADDR, 0);
+        m_kept.capture_all();
     }
 
     void TraceManager::capture_kept_at_shown(Position here)
@@ -1000,7 +1028,7 @@ namespace idattd
                     break;
 
                 case Request::Run:
-                    emit_stop(stop_event(navigate(req.forward, [&]() { return m_nav->run(req.forward); })));
+                    run_request(req);
                     break;
 
                 case Request::StepOutBackward:
@@ -1008,8 +1036,7 @@ namespace idattd
                     break;
 
                 case Request::RunToCursor:
-                    emit_stop(stop_event(navigate(req.forward,
-                                                  [&]() { return m_nav->run_to(req.address, req.forward); })));
+                    run_request(req);
                     break;
 
                 case Request::None:
@@ -1052,6 +1079,14 @@ namespace idattd
             }
             case RESMOD_NONE:
             {
+                // IDA continuing past a breakpoint whose condition was false,
+                // where one of our runs stopped: that run goes on.
+                if ( m_continueRun.kind != Request::None )
+                {
+                    const PendingRequest req = m_continueRun;
+                    run_request(req);
+                    break;
+                }
                 // Run in the selected direction to a breakpoint or the trace
                 // edge.
                 bool fwd = m_isForward;
@@ -1074,6 +1109,19 @@ namespace idattd
             }
         }
         return DRC_OK;
+    }
+
+    void TraceManager::run_request(const PendingRequest &req)
+    {
+        m_continueRun = PendingRequest{};
+        StopReason sr = navigate(req.forward, [&]()
+        {
+            return req.kind == Request::RunToCursor ? m_nav->run_to(req.address, req.forward)
+                                                    : m_nav->run(req.forward);
+        });
+        if ( sr == StopReason::Breakpoint )
+            m_continueRun = req;
+        emit_stop(stop_event(sr));
     }
 
     bool TraceManager::restore_kept()

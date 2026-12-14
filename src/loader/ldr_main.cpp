@@ -415,10 +415,15 @@ void idaapi load_file(linput_t * /*li*/, ushort neflags, const char *fileformatn
     {
         if ( pe.size_of_headers != 0 )
         {
-            // Clamp to the first section, which would otherwise truncate or
-            // destroy the header segment on a malformed SizeOfHeaders.
+            // Clamp to the lowest section, which would otherwise truncate or
+            // destroy the header segment on a malformed SizeOfHeaders. The
+            // lowest by address, not the first in the table: a malformed
+            // table need not be in order.
             ea_t hdrEnd = mainBase + pe.size_of_headers;
-            ea_t first  = mainBase + pe.sections[0].va;
+            ea_t first  = BADADDR;
+            for ( const GuestPeSection &s : pe.sections )
+                if ( mainBase + s.va < first )
+                    first = mainBase + s.va;
             if ( hdrEnd > first )
                 hdrEnd = first;
             // And to the image, like every section: a hostile SizeOfHeaders

@@ -654,6 +654,12 @@ namespace idattd
         m_rebuilt.clear();
     }
 
+    bool KeptFunctions::has_user_work(ea_t start) const
+    {
+        Version v;
+        return read_work(start, &v) && v.has_work();
+    }
+
     bool KeptFunctions::covers(ea_t ea) const
     {
         if ( m_modules == nullptr || ea == BADADDR )

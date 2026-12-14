@@ -5,6 +5,7 @@
 #include "debugger/module_registry.h"
 #include "debugger/apidecode.h"
 #include "plugin/settings.h"
+#include "common/symbols.h"
 
 #include <intel.hpp>
 
@@ -515,10 +516,28 @@ namespace idattd
         return out;
     }
 
-    // Write the answers for the sites in [lo, hi) into the database.
+    // The targets an earlier annotation of 'site' recorded (remember).
+    static void stored_targets(ea_t site, std::vector<ea_t> *out)
+    {
+        netnode nn(CS_NODE);
+        bytevec_t old;
+        if ( nn == BADNODE || !trace_store_matches(nn)
+          || nn.getblob(&old, (nodeidx_t)site, CS_TGTS_TAG) <= 0 )
+            return;
+        size_t count = old.size() / sizeof(uint64_t);
+        const uint64_t *t = (const uint64_t *)old.begin();
+        for ( size_t k = 0; k < count; k++ )
+            out->push_back((ea_t)t[k]);
+    }
+
+    // Write the answers for the sites in [lo, hi) into the database. A
+    // 'partial' sweep (cancelled, or cut at the backend's cap) has not seen
+    // every call, so a target missing from it may just not have been reached:
+    // its answers are added to what earlier sweeps recorded, never put in
+    // their place.
     static void write_annotations(TraceManager *mgr, const SiteTargets &seen,
                                   const PtrTargets &ptr_targets,
-                                  ea_t lo, ea_t hi, CallSiteResult *res)
+                                  ea_t lo, ea_t hi, bool partial, CallSiteResult *res)
     {
         for ( auto it = seen.lower_bound(lo); it != seen.end() && it->first < hi; ++it )
         {
@@ -531,6 +550,12 @@ namespace idattd
             std::vector<ea_t> targets(it->second.begin(), it->second.end());
             if ( targets.empty() )
                 continue;
+            if ( partial )
+            {
+                stored_targets(site, &targets);
+                std::sort(targets.begin(), targets.end());
+                targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+            }
 
             // decode_insn() decodes undefined bytes too, but add_cref rejects a
             // source with no item ("no defined item at 'from'"). Define the
@@ -624,7 +649,8 @@ namespace idattd
             return refuse("This recording's backend could not report indirect call targets.");
 
         show_wait_box("HIDECANCEL\nAnnotating call sites...");
-        write_annotations(mgr, seen, pointer_targets(seen), 0, BADADDR, &res);
+        write_annotations(mgr, seen, pointer_targets(seen), 0, BADADDR,
+                          qr.cancelled || qr.truncated, &res);
         hide_wait_box();
 
         res.truncated = qr.truncated;
@@ -645,6 +671,7 @@ namespace idattd
     struct AutoScope
     {
         bool        ran = false;
+        bool        partial = false;    // cut at the backend's cap
         SiteTargets sites;
         PtrTargets  ptrs;       // pointer_targets(sites), made with them
     };
@@ -701,23 +728,31 @@ namespace idattd
                 spans.push_back({ cur, HI });
         }
 
-        AutoScope &sc = g_autoScopes[key];
-        if ( !sc.ran )
+        if ( !g_autoScopes[key].ran )
         {
             clear_stale_annotations();
+            // Collected into a local: the query pumps the UI, and the session
+            // can end inside it, which clears g_autoScopes.
+            SiteTargets sites;
             QueryResult qr;
-            if ( !collect_sites(mgr, spans, &sc.sites, &qr) || qr.cancelled )
-            {
-                // Keep nothing from a sweep that did not finish.
-                sc.sites.clear();
-                return false;
-            }
-            sc.ptrs = pointer_targets(sc.sites);
-            sc.ran = true;
+            if ( !collect_sites(mgr, spans, &sites, &qr) || qr.cancelled || !mgr->is_active() )
+                return false;   // keep nothing from a sweep that did not finish
+            AutoScope &fresh = g_autoScopes[key];
+            fresh.sites   = std::move(sites);
+            fresh.partial = qr.truncated;
+            fresh.ptrs  = pointer_targets(fresh.sites);
+            fresh.ran   = true;
         }
+        const AutoScope &sc = g_autoScopes[key];
 
+        // Every chunk of the function: the bounds given are the entry
+        // chunk's. A tail is in the same module as its entry.
+        std::vector<std::pair<ea_t, ea_t>> chunks = function_chunks(start);
+        if ( chunks.empty() )
+            chunks.push_back({ start, end });
         CallSiteResult res;
-        write_annotations(mgr, sc.sites, sc.ptrs, start, end, &res);
+        for ( const auto &ch : chunks )
+            write_annotations(mgr, sc.sites, sc.ptrs, ch.first, ch.second, sc.partial, &res);
         g_autoDone.insert(start);
         if ( res.sites != 0 )
             msg("[ida-ttd] resolved %d indirect call(s) in the function at %a.\n",

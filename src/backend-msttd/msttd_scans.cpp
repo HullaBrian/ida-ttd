@@ -397,7 +397,7 @@ namespace idattd
                 // A string's position is where it is whole: after this write.
                 // The callback's position is the writing instruction's, where
                 // memory still holds what was there before (the callback
-                // itself already reads the new bytes), so travelling to it
+                // itself already reads the new bytes), so traveling to it
                 // showed "google.co" for "google.com". One step on, on this
                 // thread (as next_on_thread in msttd_queries.cpp; for the
                 // last instruction before a sequence point the seek lands on

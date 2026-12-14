@@ -219,22 +219,7 @@ namespace idattd::sogen
         std::optional<ttd::access_event> call = entering_call(t, entry_step - 1, tid, 1ull << 16, false);
         if ( !call )
             return UINT64_MAX;
-        const uint64_t ra = call->ip + call->size;
-        const uint64_t X  = (uint64_t)ttd::access_kind::execute;
-        uint64_t s = entry_step;
-        for ( int k = 0; k < 64; k++ )
-        {
-            std::optional<ttd::access_event> ev = t.next_access(ra, 1, s, X);
-            if ( !ev )
-                return UINT64_MAX;
-            s = ev->step;
-            if ( ev->ip != ra || t.thread_at(ev->step).value_or(0) != tid )
-                continue;
-            std::optional<ttd::access_event> prev = t.previous_instruction(ev->step, tid);
-            if ( prev && is_ret_insn(*prev) )
-                return prev->step;
-        }
-        return UINT64_MAX;
+        return ret_landing_on(t, call->ip + call->size, entry_step, tid).value_or(UINT64_MAX);
     }
 
     // Every call made in steps [s0, s1]. The reader lists calls by target
@@ -289,8 +274,12 @@ namespace idattd::sogen
                     }
                 ts.ret_pending.reset();
             }
+            // Prefixes decoded as 64-bit whatever the recording's bitness: a
+            // 32-bit (WoW64) recording also runs 64-bit code, whose REX
+            // prefixes would hide its calls (sogen_insn.h says why this is
+            // safe for 32-bit code). A far call (9A) is only 32-bit's.
             uint8_t op = 0, modrm = 0;
-            if ( !opcode_of(*ev, is64, &op, &modrm) )
+            if ( !opcode_of(*ev, true, &op, &modrm) )
                 continue;
             if ( is_call_op(op, modrm, is64) )
             {
@@ -364,11 +353,27 @@ namespace idattd::sogen
         }
         std::sort(all.begin(), all.end(), [](const ttd::call_event &a, const ttd::call_event &b)
                   { return a.entry_step < b.entry_step; });
-        // In entry order: neighbouring entries walk the same stretch of
+        // In entry order: neighboring entries walk the same stretch of
         // the event stream, whose decoded chunks the reader keeps.
+        // A call's return, in a recording calls_to cannot pair them in (no
+        // read or write events): the first ret landing on its return address.
+        const bool paired = pairs_returns(t);
         for ( ttd::call_event &e : all )
-            if ( !e.is_call && e.return_step == UINT64_MAX )
+        {
+            if ( e.return_step != UINT64_MAX )
+                continue;
+            if ( !e.is_call )
+            {
                 e.return_step = return_of_jump_entry(t, e.entry_step, e.thread_id);
+            }
+            else if ( !paired && e.step != 0 && e.step != UINT64_MAX )
+            {
+                std::optional<ttd::access_event> call = t.next_instruction(e.step - 1, e.thread_id);
+                if ( call && call->step == e.step )
+                    e.return_step = ret_landing_on(t, call->ip + call->size, e.entry_step, e.thread_id)
+                                        .value_or(UINT64_MAX);
+            }
+        }
         std::vector<ittd_call> v;
         v.reserve(all.size());
         for ( const ttd::call_event &e : all )
@@ -513,13 +518,22 @@ namespace idattd::sogen
                 {
                     if ( std::optional<ttd::access_event> resume = t.next_instruction(e.step, x.tid) )
                     {
+                        // One state that cannot be rebuilt (a divergence, no
+                        // register snapshot) keeps the recorded result,
+                        // rather than failing the whole listing.
                         if ( resume->step > 0 )
                         {
-                            ttd::cpu_view view(t, resume->step - 1);
-                            ittd_regs r{};
-                            read_regs(view, &r);
-                            if ( (r.have & ITTD_REGS_GP) != 0 )
-                                x.result = r.gp[ITTD_REG_RAX];
+                            try
+                            {
+                                ttd::cpu_view view(t, resume->step - 1);
+                                ittd_regs r{};
+                                read_regs(view, &r);
+                                if ( (r.have & ITTD_REGS_GP) != 0 )
+                                    x.result = r.gp[ITTD_REG_RAX];
+                            }
+                            catch ( const std::exception & )
+                            {
+                            }
                         }
                     }
                 }

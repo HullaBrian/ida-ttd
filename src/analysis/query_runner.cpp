@@ -140,6 +140,11 @@ namespace idattd
         return g_queryRunning;
     }
 
+    bool trace_busy()
+    {
+        return g_queryRunning || g_traceMoving;
+    }
+
     QueryResult run_query(const char *what, const std::function<QueryResult(ProgressSink *)> &query,
                           bool cancellable, const QueryShow *show)
     {

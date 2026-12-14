@@ -7,8 +7,8 @@ namespace idattd
 {
     // The plugin's settings (ida-plugin.json, "settings"). The values come
     // from ida-settings through IDAPython (scripts/ida_ttd_settings.py), read
-    // when the plugin loads and again at a stop after ida-config.json changes
-    // (reload_settings_if_changed). The defaults here must match
+    // when the plugin loads and again, after ida-config.json changes, at a
+    // stop or a TTD command (reload_settings_if_changed). The defaults here must match
     // ida-plugin.json: they apply without IDAPython or ida-settings.
     struct Settings
     {
@@ -46,8 +46,8 @@ namespace idattd
     void load_settings();
 
     // load_settings() again if ida-config.json (where ida-settings keeps the
-    // values) changed since the last read. Called on every stop, so a
-    // Settings Editor change applies from the next one; costs one stat when
-    // nothing changed.
+    // values) changed since the last read. Called on every stop and before
+    // every TTD action, so a Settings Editor change applies from the next
+    // one; costs one stat when nothing changed.
     void reload_settings_if_changed();
 }

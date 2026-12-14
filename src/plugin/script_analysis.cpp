@@ -177,7 +177,10 @@ namespace idattd
     {
         need_session();
         size_t np = plain_args(a, 2);
-        uint32_t min_len = np > 0 ? (uint32_t)a.u64(0) : 6;
+        const uint64_t min_arg = np > 0 ? a.u64(0) : 6;
+        if ( min_arg > 0xFFFF )
+            fail("MIN 0x%llX is not a string length", (unsigned long long)min_arg);
+        uint32_t min_len = (uint32_t)min_arg;
         uint64_t max = np > 1 ? a.u64(1) : 50;
         std::vector<StringHit> v;
         bool cancelled = false;

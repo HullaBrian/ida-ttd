@@ -57,6 +57,10 @@ namespace idattd
 
     // A query is running (run_query is waiting for it).
     bool query_in_progress();
+    // A query or a movement is running: run_query would refuse to start, so
+    // work that would need one waits rather than reading the refusal as a
+    // failure.
+    bool trace_busy();
     // Cancel the running query, if any, and block until its worker returns:
     // for the session's end, which can run nested inside run_query's wait
     // loop and must not close the backend under the worker. That run_query

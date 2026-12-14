@@ -442,9 +442,12 @@ namespace idattd
         }
 
         // ---- each module's image, as it was loaded ---------------------------
-        // img_sys's hits that the image as loaded already held there.
+        // img_sys's hits that the image as loaded already held there. Read
+        // even when the images are not searched (SKIP_INITIAL): without the
+        // comparison every image page the program first read would be
+        // reported as the system's data.
         std::unordered_set<uint64_t> as_loaded;
-        if ( want_initial )
+        if ( want_initial || !img_sys.hits.empty() )
         {
             ScaledProgress stage(progress, 93, 7);
             std::vector<uint8_t> bytes;
@@ -457,6 +460,12 @@ namespace idattd
                 }
                 stage.report(uint32_t(i * 100 / std::max<size_t>(mods.size(), 1)));
                 const ModuleInfo &m = mods[i];
+                if ( !want_initial )
+                {
+                    auto h = img_sys.hits.lower_bound((uint64_t)m.base);
+                    if ( h == img_sys.hits.end() || h->first >= (uint64_t)m.base + m.size )
+                        continue;       // nothing of the system's here to compare
+                }
                 // A module loaded before the span (the program's own, loaded
                 // before the recording's first position) is read where the
                 // span begins.
@@ -476,7 +485,7 @@ namespace idattd
                 };
                 // In chunks overlapping by the pattern's length.
                 const uint64_t chunk = 0x10000, reach = pat.size() - 1;
-                for ( uint64_t off = 0; off < m.size; off += chunk )
+                for ( uint64_t off = 0; want_initial && off < m.size; off += chunk )
                 {
                     const uint64_t e = std::min<uint64_t>(m.size, off + chunk + reach);
                     search.search_range(m.base + off, m.base + e, here, bytesearch::kFoundImage, read);

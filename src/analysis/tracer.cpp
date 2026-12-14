@@ -817,6 +817,16 @@ namespace idattd
         std::sort(built.begin(), built.end(),
                   [](const FunctionInvocation &a, const FunctionInvocation &b) { return a.pos < b.pos; });
 
+        // The queries above pump the UI, so the session can have ended (and
+        // reset() cleared the events) meanwhile: its calls are not kept for
+        // the next session to show.
+        if ( !m_mgr->is_active() )
+        {
+            hide_wait_box();
+            if ( error != nullptr )
+                *error = "The replay session ended while the calls were read.";
+            return false;
+        }
         const size_t nbuilt = built.size();   // read before the move below
         {
             std::lock_guard<std::mutex> g(m_events_mtx);

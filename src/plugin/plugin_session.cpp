@@ -330,8 +330,8 @@ namespace idattd
             trace_link_mark_start(false);
             msg("[ida-ttd] the last automatic replay start for this database did "
                 "not finish, so it was not repeated. Start it with Debugger > "
-                "Start process (F9), or turn off \"Replay when a recording's "
-                "database opens\" in TTD > Settings.\n");
+                "Start process (F9), or turn off \"Replay: start when a "
+                "recording's database opens\" in TTD > Settings.\n");
             return;
         }
 

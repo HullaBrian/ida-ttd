@@ -133,6 +133,11 @@ namespace idattd
             warning("The TTD timeline is only available while replaying a trace.");
             return 1;
         }
+        // The chooser is built from one session's positions and never
+        // refreshed, and IDA would only focus an open one with the same
+        // title: close it, so the list is always this session's.
+        if ( TWidget *old = find_widget("TTD Timeline") )
+            close_widget(old, 0);
         PositionChooser *ch = new PositionChooser(mgr());
         ch->choose();
         return 1;

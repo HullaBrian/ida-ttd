@@ -555,10 +555,14 @@ namespace idattd
         x.skip_count      = skip->size();
         return x;
     }
-    // False when the struct is too small or the pattern unusable.
+    // False when the struct is too small or the pattern unusable. Too small
+    // is shorter than the fields of ABI 6, where it began: a field appended
+    // later is read only when 'size' covers it, so an older core's request
+    // is still taken.
     inline bool from_abi(const ittd_byte_search &x, ByteSearchRequest *r)
     {
-        if ( x.size < sizeof(ittd_byte_search) || x.pattern == nullptr || x.length == 0 || x.length > 256 )
+        if ( x.size < offsetof(ittd_byte_search, skip_count) + sizeof(x.skip_count)
+          || x.pattern == nullptr || x.length == 0 || x.length > 256 )
             return false;
         r->pattern.assign(x.pattern, x.pattern + x.length);
         if ( x.mask != nullptr )

@@ -103,6 +103,11 @@ namespace idattd
     // an empty one, so an earlier failure's reason never answers for this one
     // (the core says something generic for an empty reason). Cancelling is
     // not a failure and leaves the slot alone.
+    // A query's own reason (QueryResult::error), for guarded() to report
+    // when the backend's last_error() has none. Per thread, as queries run on
+    // workers.
+    static thread_local qstring t_query_reason;
+
     template <typename F>
     static int guarded(ExportedBackend *h, F f)
     {
@@ -112,9 +117,13 @@ namespace idattd
             // what an earlier call on this thread left must not answer for
             // this one (a failure that sets no reason reported a stale one).
             h->b->clear_error();
+            t_query_reason.clear();
             int rc = f();
             if ( rc != ITTD_OK && rc != ITTD_E_CANCELLED )
-                h->error.set(h->b->last_error().c_str());
+            {
+                qstring why = h->b->last_error();
+                h->error.set((why.empty() ? t_query_reason : why).c_str());
+            }
             return rc;
         }
         catch ( const std::exception &e )
@@ -179,7 +188,13 @@ namespace idattd
             auto v = std::make_shared<std::vector<T>>();
             QueryResult r = run(v.get());
             data      = v;
-            rc        = !r.ran ? ITTD_E_UNSUPPORTED : r.cancelled ? ITTD_E_CANCELLED : ITTD_OK;
+            // Not run with a reason is a failure, which the core reads the
+            // reason of; with none, the backend could not answer at all.
+            if ( !r.ran && !r.error.empty() )
+                t_query_reason = r.error;
+            rc        = !r.ran ? (r.error.empty() && h->b->last_error().empty() ? ITTD_E_UNSUPPORTED
+                                                                              : ITTD_E_FAILED)
+                      : r.cancelled ? ITTD_E_CANCELLED : ITTD_OK;
             truncated = r.cancelled ? ITTD_TRUNC_CANCELLED : r.truncated ? ITTD_TRUNC_CAP : 0;
             std::lock_guard<std::mutex> lock(h->mtx);
             c.key       = key;
@@ -373,17 +388,30 @@ namespace idattd
         ExportedBackend *h = B(hb);
         if ( h == nullptr )
             return nullptr;
+        // Not guarded(), which answers an int: the same handling, so the
+        // caller's last_error() says why there is no cursor.
         try
         {
+            h->b->clear_error();
             auto c = std::make_unique<ExportedCursor>();
             c->owner = h;
             c->c     = h->b->make_cursor();
             if ( c->c == nullptr )
+            {
+                qstring why = h->b->last_error();
+                h->error.set(why.empty() ? "the backend could not make a cursor" : why.c_str());
                 return nullptr;
+            }
             return reinterpret_cast<ittd_cursor *>(c.release());
+        }
+        catch ( const std::exception &e )
+        {
+            h->error.set(e.what());
+            return nullptr;
         }
         catch ( ... )
         {
+            h->error.set("unexpected exception in the backend");
             return nullptr;
         }
     }
@@ -837,11 +865,15 @@ namespace idattd
                                    int *out_truncated, const ittd_progress *progress)
     {
         ExportedBackend *h = B(hb);
-        ByteSearchRequest r;
-        if ( h == nullptr || req == nullptr || !from_abi(*req, &r) )
+        if ( h == nullptr || req == nullptr )
             return ITTD_E_BAD_ARG;
         return guarded(h, [&]()
         {
+            // Converted inside guarded(): it allocates per skip range, and
+            // nothing may throw across the C boundary.
+            ByteSearchRequest r;
+            if ( !from_abi(*req, &r) )
+                return ITTD_E_BAD_ARG;
             // Everything the answer depends on.
             Key k("bytes");
             k.add(r.checks_per_page).add(r.flags).add(r.max_hits).add(req->when);

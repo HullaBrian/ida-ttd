@@ -3,6 +3,7 @@
 // out of the way, automatic coverage and restoring kept functions.
 #include "plugin/plugin_internal.h"
 #include "analysis/callsites.h"
+#include "analysis/query_runner.h"
 #include "plugin/settings.h"
 #include "core/diag.h"
 
@@ -329,6 +330,15 @@ namespace idattd
         m_autoCoverFunc = BADADDR;
         if ( start == BADADDR || !m_mgr.is_active() )
             return;
+        // A query or movement is running (this timer fired inside its wait
+        // box): ours would be refused, which below reads as the user saying
+        // no. Try again once it is over.
+        if ( trace_busy() )
+        {
+            m_autoCoverFunc = start;
+            m_autoCoverTimer.arm(DEFER_MS, autocover_cb, this);
+            return;
+        }
         // Re-read the bounds: analysis may have changed them since the stop.
         func_entry_info_t fi;
         if ( !get_func_entry_info(&fi, start) || fi.start_ea != start )
@@ -350,6 +360,7 @@ namespace idattd
             if ( !check_conditional_moves(&m_mgr, fi.start_ea, fi.end_ea) )
             {
                 m_autoCoverDeclined.insert(start);
+                refresh_after_auto(changed, false);   // coverage may have colored it
                 return;
             }
             // Its marks raise no IDB event, so the paint cache needs telling.
@@ -361,20 +372,25 @@ namespace idattd
             if ( !auto_annotate_function(&m_mgr, fi.start_ea, fi.end_ea) )
             {
                 m_autoCoverDeclined.insert(start);
+                refresh_after_auto(changed, false);
                 return;
             }
             changed = retyped = true;
         }
-        if ( changed )
-        {
-            refresh_idaview_anyway();
-            // New call types change what the decompiler writes, not just
-            // how it is painted.
-            if ( retyped )
-                redecompile_pseudocode_views();
-            else
-                refresh_pseudocode_views();
-        }
+        refresh_after_auto(changed, retyped);
+    }
+
+    void Plugin::refresh_after_auto(bool changed, bool retyped)
+    {
+        if ( !changed )
+            return;
+        refresh_idaview_anyway();
+        // New call types change what the decompiler writes, not just how it
+        // is painted.
+        if ( retyped )
+            redecompile_pseudocode_views();
+        else
+            refresh_pseudocode_views();
     }
 
     // From the stop handler. IDA's own post-stop handling raises the

@@ -32,6 +32,9 @@ namespace idattd
 
         // Memory this keeps work for: a debugger segment outside every module.
         bool covers(ea_t ea) const;
+        // The function at 'start' carries something the user set (a name, a
+        // type, a comment, a variable): what deleting it would lose.
+        bool has_user_work(ea_t start) const;
 
         // Something the user can set changed at 'ea' (a name, a type, a
         // comment, a variable): its function is copied by capture_dirty().

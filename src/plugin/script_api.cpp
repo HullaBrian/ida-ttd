@@ -96,6 +96,11 @@ namespace idattd
             }
             if ( found == nullptr )
                 fail("unknown command '%s'; see 'help'", a.v[0].c_str());
+            // Not from inside a movement's wait box (a script run while it
+            // pumps): ending the session there would close the backend and
+            // the cursor the movement is replaying.
+            if ( ends_session && g_plugin != nullptr && mgr().is_navigating() )
+                fail("a movement through the recording is in progress; try again when it stops");
             JObj body;
             found->fn(a, body);
             out.boolean("ok", true).str("command", a.v[0]);

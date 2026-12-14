@@ -5,6 +5,7 @@
 #include "core/backend_registry.h"
 #include "debugger/trace_manager.h"
 #include "plugin/settings.h"
+#include "common/symbols.h"
 
 #include <allins.hpp>
 
@@ -455,9 +456,12 @@ namespace idattd
     {
         if ( start == BADADDR || start >= end )
             return false;
-        std::vector<std::pair<ea_t, ea_t>> one{ { start, end } };
+        // Every chunk: the bounds given are the entry chunk's.
+        std::vector<std::pair<ea_t, ea_t>> chunks = function_chunks(start);
+        if ( chunks.empty() )
+            chunks.push_back({ start, end });
         CoverageResult r;
-        if ( !run_coverage(mgr, one, coverage_color(), &r) )
+        if ( !run_coverage(mgr, chunks, coverage_color(), &r) )
         {
             // Automatic: said in the output window, not in a dialog.
             msg("[ida-ttd] coverage of the function at 0x%llX: %s\n", (uint64_t)start, r.error.c_str());
@@ -1022,13 +1026,19 @@ namespace idattd
             bool   untaken = false;     // ran, and never moved
         };
         std::vector<Move> moves;
-        for ( ea_t ea = start; ea != BADADDR && ea < end; ea = next_head(ea, end) )
+        std::vector<std::pair<ea_t, ea_t>> chunks = function_chunks(start);
+        if ( chunks.empty() )
+            chunks.push_back({ start, end });
+        for ( const auto &ch : chunks )
         {
-            bgcolor_t c = get_item_color(ea);
-            if ( c == DEFCOLOR || ours.count(c) == 0 || previous.count(c) != 0 )
-                continue;
-            if ( uint16 it = cmov_itype(ea); it != 0 )
-                moves.push_back({ ea, it });
+            for ( ea_t ea = ch.first; ea != BADADDR && ea < ch.second; ea = next_head(ea, ch.second) )
+            {
+                bgcolor_t c = get_item_color(ea);
+                if ( c == DEFCOLOR || ours.count(c) == 0 || previous.count(c) != 0 )
+                    continue;
+                if ( uint16 it = cmov_itype(ea); it != 0 )
+                    moves.push_back({ ea, it });
+            }
         }
 
         if ( !moves.empty() )

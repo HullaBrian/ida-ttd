@@ -9,8 +9,9 @@
 namespace idattd
 {
     // Where PDBs come from: Microsoft's server unless the symbol_server setting
-    // names another (symsrv_configure). Set at plugin load, before any fetch,
-    // and copied into each fetch so workers never read the global.
+    // names another (symsrv_configure). Set at plugin load and again when the
+    // settings change, and copied into each fetch so workers never read the
+    // global.
     struct Server
     {
         bool          enabled = true;
@@ -343,6 +344,11 @@ namespace idattd
         return p;
     }
 
+    // What symsrv_install_path() put at the front of _NT_SYMBOL_PATH, so a
+    // later call (the settings changed) replaces it instead of keeping it.
+    // Empty until a session installed one.
+    static qstring g_installed;
+
     void symsrv_install_path()
     {
         qstring store = symbol_store_dir();
@@ -355,15 +361,27 @@ namespace idattd
             want.sprnt("srv*%s", store.c_str());
 
         // Keep the user's path after this one: their store may hold PDBs the
-        // public server lacks.
+        // public server lacks. What an earlier call put in front goes.
         qstring existing;
         if ( qgetenv("_NT_SYMBOL_PATH", &existing) && !existing.empty() )
         {
-            if ( existing.find(store) != qstring::npos )
-                return;                     // already installed this session
-            want.cat_sprnt(";%s", existing.c_str());
+            if ( !g_installed.empty() && existing.starts_with(g_installed) )
+            {
+                existing.remove(0, g_installed.length());
+                if ( !existing.empty() && existing[0] == ';' )
+                    existing.remove(0, 1);
+            }
+            else if ( existing.find(store) != qstring::npos )
+            {
+                return;                     // the user's own path has the store
+            }
+            if ( !existing.empty() )
+                want.cat_sprnt(";%s", existing.c_str());
         }
         qsetenv("_NT_SYMBOL_PATH", want.c_str());
+        // Only the part this put in front, for the next call to find.
+        size_t semi = want.find(';');
+        g_installed = semi == qstring::npos ? want : want.substr(0, semi);
     }
 
     bool symsrv_configure(bool enabled, const char *url)
@@ -382,6 +400,8 @@ namespace idattd
               || (uc.nScheme != INTERNET_SCHEME_HTTPS && uc.nScheme != INTERNET_SCHEME_HTTP) )
             {
                 g_server.enabled = enabled;
+                if ( !g_installed.empty() )
+                    symsrv_install_path();  // IDA's PDB plugin follows the switch
                 return false;               // keep the server, honor the switch
             }
             srv.url    = url;
@@ -393,6 +413,10 @@ namespace idattd
                 srv.root.pop_back();
         }
         g_server = srv;
+        // A session already pointed IDA's PDB plugin at the old settings
+        // (settings apply at once, not only from the next session).
+        if ( !g_installed.empty() )
+            symsrv_install_path();
         return true;
     }
 

@@ -88,25 +88,54 @@ namespace idattd
             Position    sys_pos;
             qstring     sys_name;
             std::vector<Access> reads;      // what the setting instruction read
+            std::vector<Access> writes;     // ...and wrote
+            // More syscalls ran before the position than were checked, so an
+            // older one may have written it.
+            bool        sys_capped = false;
         };
 
-        // The reads the instruction at 'pc' made in the one step at 'pos'.
-        void reads_at(ITraceBackend *b, Position pos, ea_t pc, std::vector<Access> *out, ProgressSink *sink)
+        // The reads and writes the instruction at 'pc' made in the one step
+        // at 'pos'.
+        void accesses_at(ITraceBackend *b, Position pos, ea_t pc, std::vector<Access> *reads,
+                         std::vector<Access> *writes, ProgressSink *sink)
         {
             // All of user space; the one-step range is what narrows it.
             const ea_t hi = b->info().is64 ? (ea_t)0x800000000000ull : (ea_t)0x100000000ull;
             PositionRange one{ pos, b->position_add(pos, 1) };
             std::vector<Access> v;
-            b->query_accesses(0, hi, ACCESS_READ, one, &v, sink);
+            b->query_accesses(0, hi, ACCESS_READ | ACCESS_WRITE, one, &v, sink);
             for ( const Access &a : v )
                 if ( a.pc == pc )
-                    out->push_back(a);
+                    (a.kind == ACCESS_WRITE ? writes : reads)->push_back(a);
         }
 
         void find_reads(ITraceBackend *b, Search *s, ProgressSink *sink)
         {
             if ( s->found )
-                reads_at(b, s->pos, s->pc, &s->reads, sink);
+                accesses_at(b, s->pos, s->pc, &s->reads, &s->writes, sink);
+        }
+
+        // How many of the target's bytes the instruction's recorded writes
+        // cover. A copy that wrote only some of them (mov [a+3], cl; one
+        // round of rep movsb) is where part of the value came from, not all
+        // of it. -1 when the recording has no write for it to go by.
+        int bytes_written(const Search &s, const OriginTarget &t)
+        {
+            if ( s.writes.empty() || t.size == 0 )
+                return -1;
+            int n = 0;
+            for ( uint64_t a = t.addr; a < t.addr + t.size; a++ )
+            {
+                for ( const Access &w : s.writes )
+                {
+                    if ( w.addr <= a && a < w.addr + (w.size != 0 ? w.size : 1) )
+                    {
+                        n++;
+                        break;
+                    }
+                }
+            }
+            return n;
         }
 
         void search_register(ITraceBackend *b, const OriginTarget &t, Position at, uint32_t tid,
@@ -230,12 +259,17 @@ namespace idattd
             // The candidates, newest first: syscalls before 'at' and after the
             // program's own write.
             std::vector<const SyscallEvent *> cand;
-            for ( auto it = calls.rbegin(); it != calls.rend() && cand.size() < kSyscallsChecked; ++it )
+            for ( auto it = calls.rbegin(); it != calls.rend(); ++it )
             {
                 if ( !(it->pos < at) )
                     continue;
                 if ( s->found && !(s->pos < it->pos) )
                     break;
+                if ( cand.size() == kSyscallsChecked )
+                {
+                    s->sys_capped = true;
+                    break;
+                }
                 cand.push_back(&*it);
             }
             if ( cand.empty() || t.is_reg || t.size == 0 )
@@ -438,6 +472,18 @@ namespace idattd
                     out->kind = OriginKind::Computed;
                     out->note.sprnt("only its low %u bits were written here; the rest kept an earlier value",
                                     (unsigned)(8 * get_dtype_size(d0.dtype)));
+                    return false;
+                }
+            }
+            else
+            {
+                // The same for memory: a write of some of its bytes.
+                const int got = bytes_written(s, hop.what);
+                if ( got >= 0 && got < (int)hop.what.size )
+                {
+                    out->kind = OriginKind::Computed;
+                    out->note.sprnt("only %d of its %u bytes were written here; the rest kept an earlier value",
+                                    got, (unsigned)hop.what.size);
                     return false;
                 }
             }
@@ -701,9 +747,14 @@ namespace idattd
                 if ( !target.is_reg )
                 {
                     qstring mod = mgr->modules().name_at(target.addr);
-                    hop.note = mod.empty()
-                             ? qstring("nothing in the recording wrote it: it held this value from the start")
-                             : qstring("nothing in the recording wrote it: part of ") + mod + "'s image";
+                    if ( s.sys_capped )
+                        hop.note.sprnt("no instruction of the program wrote it, nor did the last %u "
+                                       "syscalls before here; an earlier syscall may have",
+                                       (unsigned)kSyscallsChecked);
+                    else
+                        hop.note = mod.empty()
+                                 ? qstring("nothing in the recording wrote it: it held this value from the start")
+                                 : qstring("nothing in the recording wrote it: part of ") + mod + "'s image";
                 }
                 else if ( s.stepped && s.looked >= kStepLookBack )
                     hop.note.sprnt("not changed in the last %llu instructions of this thread",
@@ -777,7 +828,7 @@ namespace idattd
     }
 
     // A session to trace in, on a recording whose backend can list the reads
-    // each hop is found from (reads_at).
+    // each hop is found from (accesses_at).
     static bool session_ready(TraceManager *mgr)
     {
         return mgr != nullptr && mgr->is_active() && mgr->backend() != nullptr && mgr->cursor() != nullptr
@@ -1003,7 +1054,7 @@ namespace idattd
             Search s;
             QueryResult qr = run_query("Finding what the instruction read", [&](ProgressSink *sink)
             {
-                reads_at(b, at, pc, &s.reads, sink);
+                accesses_at(b, at, pc, &s.reads, &s.writes, sink);
                 QueryResult r;
                 r.ran = true;
                 return r;

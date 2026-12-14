@@ -203,9 +203,16 @@ namespace idattd
         m_engine->RegisterDebugModeAndLogging(DebugModeType::None, &m_err);
 
         std::wstring wpath = to_wstring(path);
+        clear_error();
         if ( !m_engine->Initialize(wpath.c_str()) )
         {
             m_engine.reset();
+            // The engine's own reason, when it gave one on this thread
+            // (m_err): the backend is closed after a failed open, so its
+            // last_error() is never read.
+            const qstring why = last_error();
+            if ( !why.empty() )
+                return fail("Failed to load the trace %s: %s", path, why.c_str());
             return fail("Failed to load the trace: %s", path);
         }
 
@@ -1071,15 +1078,28 @@ namespace idattd
             seen_all  = 0;
             seen_mine = 0;
             scratch->SetPosition(s);
-            ICursorView::ReplayResult rr;
             {
-                // The scratch cursor's flags are its owner's.
+                // The scratch cursor's flags are its owner's. With a progress
+                // sink, through sweep(), which interrupts the replay on
+                // Cancel: a wide window can replay much of the recording.
                 ArmedSweep arm(scratch, scratch->GetReplayFlags());
                 arm.on_call_return(on_call_ret);
-                rr = scratch->ReplayForward(here);      // stop AT the position
+                if ( progress != nullptr )
+                {
+                    if ( !arm.sweep(s, here, progress) )   // stop AT the position
+                    {
+                        cancelled = true;
+                        break;
+                    }
+                    winInsns = 0;                           // not counted there
+                }
+                else
+                {
+                    ICursorView::ReplayResult rr = scratch->ReplayForward(here);
+                    winInsns = (uint64_t)rr.InstructionsExecuted;
+                }
             }
             winStart = s;
-            winInsns = (uint64_t)rr.InstructionsExecuted;
 
             // The innermost open call made at or above the stack pointer
             // here; equal is possible at the callee's first instruction,

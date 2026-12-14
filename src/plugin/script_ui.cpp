@@ -70,6 +70,8 @@ namespace idattd
     {
         need_session();
         PositionRange when;
+        if ( a.count() == 1 )
+            fail("give both ends of the span (FROM TO), or none for the whole recording");
         if ( a.count() >= 2 )
         {
             when.first = position_arg(a.at(0));
@@ -150,7 +152,7 @@ namespace idattd
         { "ui.terminal",    cmd_ui_terminal,    "[again] the terminal's writes and reads (for its window), read once a session" },
         { "ui.termnow",     cmd_ui_termnow,     "how many of them have happened at the current position" },
         { "ui.showbytes",   cmd_ui_showbytes,   "POS EA travel there and show EA in the hex view" },
-        { "ui.travel",      cmd_ui_travel,      "POS travel there, returning at once (as a double-click does)" },
+        { "ui.travel",      cmd_ui_travel,      "POS [RECORDING] travel there, returning at once (as a double-click does); RECORDING: the fingerprint the position came with, refused on another recording" },
     };
 
     std::span<const Command> ui_commands() { return UI_COMMANDS; }

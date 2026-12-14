@@ -411,8 +411,10 @@ def show():
             pages = H["pages"]
             rows = pages
             if text:
+                # An address as the window shows it, or with a 0x prefix.
+                addr = text[2:] if text.startswith("0x") else text
                 rows = [r for r in pages if text in r["label"].lower() or text in r.get("sec", "").lower()
-                        or text in ("%x" % (r["page"] << H["shift"]))]
+                        or (addr and addr in ("%x" % (r["page"] << H["shift"])))]
             if mode != 0:
                 rows = [r for r in rows if any(c[mode] for c in r["cells"])]
             self.canvas.set_rows(rows, mode)

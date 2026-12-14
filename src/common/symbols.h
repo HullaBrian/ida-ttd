@@ -72,4 +72,9 @@ namespace idattd
     // data, or the headers), or 0 when 'rva' has no file bytes (a zero-fill
     // tail), which the caller leaves zero as the loader would.
     size_t read_module_image_rva(const ModuleImage &img, uint32_t rva, void *buf, size_t size);
+
+    // Every chunk of the function containing 'ea' as [start, end) ranges,
+    // the entry chunk first: system DLLs move cold code into tail chunks
+    // far from the entry. Empty when no function contains 'ea'.
+    std::vector<std::pair<ea_t, ea_t>> function_chunks(ea_t ea);
 }

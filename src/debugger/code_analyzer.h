@@ -78,6 +78,7 @@ namespace idattd
         // Likewise, code no function owns that the function before it falls
         // into: that function is laid out again to cover it.
         ea_t  extend_into(ITraceCursor *playhead, ea_t pc, ea_t seg_start);
+        ea_t  try_extend_into(ITraceCursor *playhead, ea_t pc, ea_t seg_start);
         // The function at 'head', and the one at 'drop' merged in, laid out
         // again by recursive descent; kept only if it then covers 'pc'.
         ea_t  redefine_from(ea_t head, ea_t drop, ea_t pc);
@@ -143,6 +144,9 @@ namespace idattd
         // bytes there, so later stops skip the frame query and rebuild that
         // would fail the same way. Cleared with the session.
         std::map<ea_t, uint64_t> m_failedDyn;
+        // The same for extend_into: PCs where joining the code to the
+        // function before it was refused or failed, with their bytes' hash.
+        std::map<ea_t, uint64_t> m_extendFailed;
         // find_dynamic_function_entry's answer, for the rest of one on_stop.
         bool     m_entryValid = false;
         Position m_entryPos;

@@ -22,9 +22,9 @@ through Session, a recording without the debugger through Recording, and
 every other command through ida_ttd.raw() and py(), so the API's quoting
 and its number conversion are tested with the plugin.
 
-On a Sogen recording, run_sogen() also checks the Sogen-only commands
-(syscalls, self-modifying code, and, when the recording carries its registry
-hives or a folder of them is given, recovered strings and a fork); see its
+On a Sogen recording, run_sogen() also checks syscalls, self-modifying
+code and, when the recording carries its registry hives or a folder of them
+is given, recovered strings and a fork (the last two Sogen-only); see its
 docstring.
 """
 import os
@@ -216,7 +216,8 @@ def inf_64():
 
 
 def run_sogen(registry=None, host=False, fork_path=None):
-    """The Sogen-only commands, on a Sogen recording of the same sample.
+    """Syscalls, self-modifying code, strings and forks, on a Sogen recording of
+    the same sample (the replays and forks need Sogen).
 
     registry: a folder of registry hives (SYSTEM, SOFTWARE, ...) for the checks
     that replay the program (recovered strings, forks). Not needed when the

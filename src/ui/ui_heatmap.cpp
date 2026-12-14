@@ -1,7 +1,7 @@
 // The memory heatmap: which pages the recording read, wrote and ran from,
 // and when. The backend counts (ITraceBackend::query_access_heat); a PySide6
 // window draws it (scripts/ida_ttd_heatmap.py), asking for the counts with
-// ttd("ui.heat") and travelling with ttd("ui.showbytes POS EA").
+// ttd("ui.heat") and traveling with ttd("ui.showbytes POS EA").
 #include "ui/ui.h"
 #include "ui/graph_view.h"
 #include "analysis/query_runner.h"
@@ -134,7 +134,8 @@ namespace idattd
         });
         if ( !qr.ran )
         {
-            *err = "this recording's backend cannot count its accesses";
+            *err = query_error(mgr, b, qr, "the replay session ended while the accesses were counted",
+                               "this recording's backend cannot count its accesses");
             return false;
         }
         if ( qr.cancelled )

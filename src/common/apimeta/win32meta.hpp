@@ -110,7 +110,7 @@ namespace idattd::win32meta {
     };
 
     // Loaded once at startup and read-only thereafter, so the replay sweep can hit
-    // it from the call callback without synchronisation.
+    // it from the call callback without synchronization.
     class Index {
     public:
         // `overlays` are further blobs in the same format, merged *under* the primary

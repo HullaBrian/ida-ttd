@@ -15,8 +15,9 @@ namespace idattd
 
     // Microsoft TTD (.run recordings) behind ITraceBackend, exported as the
     // C ABI by msttd_entry.cpp; nothing outside src/backend-msttd/ sees these
-    // types. Whole-trace questions are replays with a watchpoint armed;
-    // moving the playhead is cheap.
+    // types. Whole-trace questions are replays with a watchpoint armed; a
+    // seek costs about 17 ms, so many positions are visited in parallel
+    // (msttd_parallel), never by seeking one cursor in a loop.
     class MsTtdBackend : public ITraceBackend
     {
     public:
@@ -259,7 +260,7 @@ namespace idattd
         // the position query, which only zero-fills that memory. Each holds
         // the memory as of one position and is served only there: elsewhere
         // later writes, or earlier absence, make it wrong. The few most recent
-        // are kept, so travelling back and forth does not replay again.
+        // are kept, so traveling back and forth does not replay again.
         struct Rebuilt
         {
             ea_t                  lo = 0, hi = 0;

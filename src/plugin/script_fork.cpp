@@ -272,6 +272,8 @@ namespace idattd
         // place=DIR: a program outside the emulation root is copied into it
         // first (the guest sees only the root).
         qstring placed_note;
+        if ( !place.empty() && req.emulation_root.empty() )
+            fail("place= copies the program into an emulation root, and none is set: add root=DIR");
         if ( !place.empty() && !req.emulation_root.empty()
           && !visible_in_emulation_root(req.emulation_root.c_str(), req.application.c_str()) )
         {

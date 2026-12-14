@@ -52,9 +52,12 @@ namespace idattd
         std::mutex              mu;
         std::condition_variable cv;
         bool                    done = false;
-        std::thread worker([cursor, last, &mu, &cv, &done]()
+        // A replay that threw did not reach 'last': reported like a stop, so
+        // a partial answer is not kept as the whole one.
+        std::atomic<bool>       threw{ false };
+        std::thread worker([cursor, last, &mu, &cv, &done, &threw]()
         {
-            try { cursor->ReplayForward(last); } catch ( ... ) {}
+            try { cursor->ReplayForward(last); } catch ( ... ) { threw = true; }
             {
                 std::lock_guard<std::mutex> lock(mu);
                 done = true;
@@ -88,7 +91,7 @@ namespace idattd
         lock.unlock();
         worker.join();
         cursor->SetReplayProgressCallback(nullptr, 0);
-        return !stopped;
+        return !stopped && !threw;
     }
 
     ArmedSweep::ArmedSweep(ICursorView *cursor, ReplayFlags flags)
@@ -196,6 +199,7 @@ namespace idattd
         std::atomic<size_t> done{ 0 };
         std::atomic<size_t> finished{ 0 };
         std::atomic<bool>   stop{ false };
+        std::atomic<bool>   threw{ false };
         std::mutex              mu;
         std::condition_variable cv;
         std::vector<std::thread> pool;
@@ -205,7 +209,9 @@ namespace idattd
             const size_t begin = items * w / workers, end = items * (w + 1) / workers;
             pool.emplace_back([&, begin, end]()
             {
-                try { work(begin, end, done, stop); } catch ( ... ) {}
+                // A worker that threw left its items undone: the whole is
+                // reported as stopped, as if cancelled, never as complete.
+                try { work(begin, end, done, stop); } catch ( ... ) { threw = true; }
                 {
                     std::lock_guard<std::mutex> lock(mu);
                     finished++;
@@ -233,6 +239,6 @@ namespace idattd
         lock.unlock();
         for ( std::thread &t : pool )
             t.join();
-        return !stopped;
+        return !stopped && !threw;
     }
 }

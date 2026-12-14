@@ -41,9 +41,10 @@ namespace idattd
     enum class FetchState { Cached, Fetching, Failed, Off };
     FetchState fetch_pdb(const char *name, const char *signature, ea_t base);
 
-    // The symbol_downloads and symbol_server settings, before any fetch (and
-    // before symsrv_install_path). False when 'url' is not an HTTP(S) URL,
-    // which keeps the server in use.
+    // The symbol_downloads and symbol_server settings: at plugin load, and
+    // again whenever they change (_NT_SYMBOL_PATH follows once a session has
+    // installed it). False when 'url' is not an HTTP(S) URL, which keeps the
+    // server in use.
     bool symsrv_configure(bool enabled, const char *url);
 
     // The server PDBs come from, as a URL.

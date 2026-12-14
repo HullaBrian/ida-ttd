@@ -151,7 +151,7 @@ namespace idattd
     // user's repeatable comment, or from before notes moved to the regular
     // comment); before, it printed none. It puts the comment wherever its own
     // map of instructions to statements says, which is often not a line
-    // naming the call: a neighbouring statement, or a comment line of its own
+    // naming the call: a neighboring statement, or a comment line of its own
     // above it. So what it shows is matched by text, over the whole function,
     // and those notes are not added a second time. Notes the plugin appended
     // in an earlier paint are in it too, which keeps a repaint from adding

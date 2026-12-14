@@ -28,7 +28,7 @@ namespace idattd
         return s;
     }
 
-    // Locate a module's NT headers and their flavour. Shared by every reader here
+    // Locate a module's NT headers and their flavor. Shared by every reader here
     // so the DOS/NT walk and its e_lfanew guard exist once.
     static bool locate_nt_headers(const GuestRead &c, uint64_t base, uint64_t *nt_addr_out,
                                   bool *is64_out)
@@ -259,6 +259,14 @@ namespace idattd
         if ( !read_data_dir(cursor, ntAddr, is64, IMAGE_DIRECTORY_ENTRY_EXPORT, &exportRva, &exportSize) )
             return 0;
 
+        // An export outside the image names an address in some other
+        // module (a tampered table, or one rewritten by the program): such
+        // names are dropped. SizeOfImage sits at the same offset in PE32 and
+        // PE32+; unread, nothing is dropped.
+        uint32_t sizeOfImage = 0;
+        pe_read_val(cursor, ntAddr + offsetof(IMAGE_NT_HEADERS64, OptionalHeader)
+                              + offsetof(IMAGE_OPTIONAL_HEADER64, SizeOfImage), &sizeOfImage);
+
         IMAGE_EXPORT_DIRECTORY exp{};
         if ( !pe_read_val(cursor, b + exportRva, &exp) )
             return 0;
@@ -296,7 +304,7 @@ namespace idattd
             if ( (size_t)ordinal >= gotFuncs )
                 continue;
             uint32_t funcRva = funcRvas[ordinal];
-            if ( funcRva == 0 )
+            if ( funcRva == 0 || (sizeOfImage != 0 && funcRva >= sizeOfImage) )
                 continue;
             // A forwarder's "address" points at a string inside the export
             // directory; its target is in another module. Written as a

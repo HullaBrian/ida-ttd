@@ -22,8 +22,9 @@ namespace idattd
                      TTD::Replay::Position last, ProgressSink *progress);
 
     // What one replay arms on a cursor (its flags, event mask, watchpoints
-    // and callbacks), taken off again when this goes out of scope or at
-    // disarm(). The engine keeps a pointer to each callable, not a copy, so
+    // and callbacks). The watchpoints and callbacks are taken off again, and
+    // the event mask put back, when this goes out of scope or at disarm();
+    // the replay flags stay as set. The engine keeps a pointer to each callable, not a copy, so
     // a callback left set when its lambda dies is called through a dangling
     // pointer by the next replay on that cursor; declaring the lambdas
     // before this object makes the order right by construction. The event
@@ -155,7 +156,7 @@ namespace idattd
     // 'min_per_worker' items a worker, since a cursor costs something to
     // make. Progress and Cancel through 'progress' from the calling thread.
     // An exception from 'work' ends that worker only. Returns false when
-    // cancelled.
+    // cancelled, or when a worker threw (its items were not done).
     using ParallelWork = std::function<void(size_t begin, size_t end, std::atomic<size_t> &done,
                                             const std::atomic<bool> &stop)>;
     bool msttd_parallel(size_t items, size_t min_per_worker, ProgressSink *progress, const ParallelWork &work);

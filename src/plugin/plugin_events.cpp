@@ -249,7 +249,7 @@ namespace idattd
             else
                 del_debug_names(ea, ea + 1);
             // Functions named in system modules get FUNC_LIB, so library
-            // code is de-emphasised (the PDB plugin does not flag them).
+            // code is de-emphasized (the PDB plugin does not flag them).
             if ( get_func_start(ea) == ea && (get_func_flags(ea) & FUNC_LIB) == 0
               && p->manager().modules().is_library_address(ea) )
             {

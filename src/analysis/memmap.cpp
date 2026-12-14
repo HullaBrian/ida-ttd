@@ -703,6 +703,10 @@ namespace idattd
         }
         if ( cancelled != nullptr )
             *cancelled = stopped;
+        // The new map turns the filler into regions, so IDA rebuilds its
+        // debugger segments and deletes the functions in them: the work done
+        // on those since the last stop is copied first.
+        mgr->capture_kept_now();
         MemoryMap &map = mgr->memmap_for_update();
         map = std::move(fresh);
         if ( map.empty() )

@@ -291,9 +291,13 @@ namespace idattd
         qstring where = form_text(qstring("Fork at ") + format_position(req.at) + ". " + describe_changes(req));
         char path[QMAXPATH];
         qstrncpy(path, default_fork_path(m, req.at).c_str(), sizeof(path));
-        // The fork_instructions setting at first, then the last answer this
-        // session.
-        static sval_t count = (sval_t)qmin(settings().fork_instructions, (uint64)INT64_MAX);
+        // The fork_instructions setting at first, then the last answer given,
+        // until the setting itself changes.
+        const sval_t from_setting = (sval_t)qmin(settings().fork_instructions, (uint64)INT64_MAX);
+        static sval_t count = from_setting;
+        static sval_t count_setting = from_setting;
+        if ( count_setting != from_setting )
+            count = count_setting = from_setting;
         // The sogen_network setting each time: network access is not
         // something to carry over unnoticed from an earlier fork.
         // The log starts from the sogen_log setting.

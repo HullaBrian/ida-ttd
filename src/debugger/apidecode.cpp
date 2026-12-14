@@ -631,6 +631,12 @@ namespace idattd
             }
             if ( !ok )
                 a.text = "?";
+            // A narrow scalar is passed in a full register or stack slot whose
+            // upper bytes the caller never set (a DWORD flag on the x64
+            // stack, a BOOLEAN in cl): only its own bytes are the value.
+            if ( ok && (p.kind == ArgKind::Integer || p.kind == ArgKind::Enum || p.kind == ArgKind::Bool)
+              && (p.pointeeSize == 1 || p.pointeeSize == 2 || p.pointeeSize == 4) )
+                a.raw &= (1ull << (8 * p.pointeeSize)) - 1;
         }
         for ( uint8_t i = 0; i < sig.paramCount; i++ )
         {

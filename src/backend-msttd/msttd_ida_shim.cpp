@@ -60,7 +60,7 @@ idaman THREAD_SAFE void *ida_export qrealloc_or_throw(void *ptr, size_t size)
 // qvector<T> is { T *array; size_t n; size_t alloc; }. This grows its array
 // to at least 'cnt' elements (reallocating 'old', or fresh when it is null),
 // records the new capacity and returns the array. Growing by half again keeps
-// push_back amortised, as IDA's does.
+// push_back amortized, as IDA's does.
 idaman THREAD_SAFE void *ida_export qvector_reserve(void *vec, void *old, size_t cnt, size_t elsize)
 {
     struct layout { void *array; size_t n; size_t alloc; };

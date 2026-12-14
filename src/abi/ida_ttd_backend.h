@@ -781,8 +781,8 @@ typedef struct ittd_buffer_hit
  * written rarely is searched exactly and only the busiest pages are sampled:
  * what such a page held only between two of its checks can be missed. */
 #define ITTD_BSEARCH_SKIP_SYSTEM  0x1u   /* leave out data the system wrote (on
-                                            Microsoft TTD, read afterwards at each
-                                            place the program read it: slower) */
+                                            Microsoft TTD, what the program read
+                                            that was not its own write) */
 #define ITTD_BSEARCH_SKIP_INITIAL 0x2u   /* leave out what memory held before the
                                             writes: module images as loaded, or
                                             the recording's starting memory */
@@ -879,7 +879,8 @@ typedef struct ittd_cursor  ittd_cursor;    /* opaque */
  */
 typedef struct ittd_backend_api
 {
-    uint32_t    abi_version;        /* must equal the version asked for */
+    uint32_t    abi_version;        /* the backend's ITTD_ABI_VERSION; at least
+                                       ITTD_ABI_LAYOUT (see "version") */
     /* sizeof(ittd_backend_api) as the backend was built. The table grows at
      * its end; entries past 'size' are absent, and the core checks it before
      * using anything added after the first table. */
@@ -1063,7 +1064,7 @@ typedef struct ittd_backend_api
      * argument and return values down a call listing (two positions per call,
      * thousands of calls).
      *
-     * A batch because neighbouring positions share work: Sogen measured half
+     * A batch because neighboring positions share work: Sogen measured half
      * the time for positions in order against the same ones shuffled.
      * Positions may come in any order; a backend that cares sorts a copy.
      *

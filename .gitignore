@@ -435,5 +435,8 @@ FodyWeavers.xsd
 CLAUDE.local.md
 
 # Local notes, kept out of the repository
-docs/code-review.md
+docs/code-review*.md
+docs/how-the-analyses-work.md
+TODO.txt
+/fork.sogttd
 docs/sogen-ttd-requests*.md

@@ -180,6 +180,10 @@ namespace idattd
         // Shorthands: almost every caller wants the map, not the layout.
         const MemoryMap &memmap() const        { return m_layout.map(); }
         MemoryMap       &memmap_for_update()   { return m_layout.map_for_update(); }
+        // Copy the user's work on functions outside every module now, at the
+        // shown position: for a change of layout while stopped (a new memory
+        // map), which no stop precedes. Only while stopped.
+        void             capture_kept_now();
         // Last position of the loaded trace, or Position::none() without one.
         // Its 'hi' word is what a replay progress readout divides by.
         Position                   last_position() const;
@@ -342,6 +346,14 @@ namespace idattd
             Position position;               // GotoPosition
         };
         PendingRequest m_pending;
+        // A run of ours (TTD's Run backward, Run to cursor) that stopped at a
+        // breakpoint, until IDA either shows the stop (on_suspended) or
+        // resumes at once because the breakpoint's condition was false. That
+        // resume says only RESMOD_NONE, which would run in IDA's direction,
+        // not this run's: it continues this run instead.
+        PendingRequest m_continueRun;
+        // Carry out a Run or RunToCursor request and report its stop.
+        void run_request(const PendingRequest &req);
 
         std::string m_targetName; // file name of the analyzed binary (for rebase)
         ForkDraft   m_draft;

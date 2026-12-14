@@ -33,6 +33,7 @@ namespace idattd
         m_fragmentChecked.clear();
         m_dynFuncBytes.clear();
         m_failedDyn.clear();
+        m_extendFailed.clear();
         m_entryValid = false;
     }
 
@@ -338,12 +339,19 @@ namespace idattd
 
     // Replace the functions starting at 'head' and 'drop' (BADADDR: none) by
     // one laid out from 'head' by recursive descent. Kept only when it then
-    // covers 'pc'; otherwise the old bounds are put back.
+    // covers 'pc'; otherwise the old bounds are put back, which restores the
+    // entry chunk's bounds and nothing else. So a function the user has
+    // worked on is never replaced: a failed attempt would drop the comments,
+    // names and types on it, and its tail chunks.
     ea_t CodeAnalyzer::redefine_from(ea_t head, ea_t drop, ea_t pc)
     {
         func_entry_info_t old_head, old_drop;
         const bool had_head = get_func_entry_info(&old_head, head) && old_head.start_ea == head;
         const bool had_drop = drop != BADADDR && get_func_entry_info(&old_drop, drop);
+        if ( m_kept != nullptr
+          && ((had_head && m_kept->has_user_work(head))
+           || (had_drop && m_kept->has_user_work(old_drop.start_ea))) )
+            return BADADDR;
         if ( had_drop )
             del_func(drop);
         if ( had_head )
@@ -407,6 +415,24 @@ namespace idattd
         ea_t ps, pe;
         if ( m_modules->function_range_at(pc, ps, pe) )
             return BADADDR;
+        // Refused here before, with these bytes: the frame query and the
+        // delete-and-redo would end the same way on every stop.
+        const uint64_t h = hash_mem(pc, DYN_HASH_BYTES);
+        auto failed = m_extendFailed.find(pc);
+        if ( h != 0 && failed != m_extendFailed.end() && failed->second == h )
+            return BADADDR;
+        ea_t got = try_extend_into(playhead, pc, seg_start);
+        if ( got == BADADDR && h != 0 )
+        {
+            if ( m_extendFailed.size() >= MAX_FAILED_DYN )
+                m_extendFailed.clear();
+            m_extendFailed[pc] = h;
+        }
+        return got;
+    }
+
+    ea_t CodeAnalyzer::try_extend_into(ITraceCursor *playhead, ea_t pc, ea_t seg_start)
+    {
         // Back over the code no function owns to where the run starts.
         ea_t r = get_item_head(pc);
         for ( int guard = 0; guard < 0x800; guard++ )

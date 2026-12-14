@@ -368,7 +368,7 @@ namespace idattd::scans
         // (stack pushes, a buffer filled from its end) gains a few bytes at
         // its front at a time; a plain vector moves the whole region for each.
         // Unused room is kept before the first byte instead, so growing the
-        // front is amortised constant time per byte, like growing the back.
+        // front is amortized constant time per byte, like growing the back.
         class Lane
         {
         public:

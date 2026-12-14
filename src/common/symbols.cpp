@@ -127,7 +127,10 @@ namespace idattd
         for ( size_t i = 0; i < got; i++ )
         {
             const RtFunc &rf = buf[i];
-            if ( rf.Begin == 0 || rf.End <= rf.Begin )
+            // Inside the image: a table the program rewrote must not make a
+            // function of another module's code, or one gigabytes long.
+            if ( rf.Begin == 0 || rf.End <= rf.Begin
+              || (nt.OptionalHeader.SizeOfImage != 0 && rf.End > nt.OptionalHeader.SizeOfImage) )
                 continue;
             out.emplace_back((ea_t)(b + rf.Begin), (ea_t)(b + rf.End));
         }
@@ -366,5 +369,20 @@ namespace idattd
             return run;
         }
         return 0;
+    }
+
+    std::vector<std::pair<ea_t, ea_t>> function_chunks(ea_t ea)
+    {
+        std::vector<std::pair<ea_t, ea_t>> out;
+        func_entry_info_t fi;
+        if ( !get_func_entry_info(&fi, ea) || fi.end_ea <= fi.start_ea )
+            return out;
+        out.push_back({ fi.start_ea, fi.end_ea });
+        rangevec_t tails;
+        if ( get_func_tails(&tails, fi.start_ea) )
+            for ( const range_t &t : tails )
+                if ( t.end_ea > t.start_ea )
+                    out.push_back({ t.start_ea, t.end_ea });
+        return out;
     }
 }

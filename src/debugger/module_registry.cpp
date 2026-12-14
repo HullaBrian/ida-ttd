@@ -892,22 +892,21 @@ namespace idattd
         // and path from the "$ pdb" netnode and applies symbols without the
         // "load symbols?" prompt of the DOPT_LOAD_DINFO path.
         //
-        // It resolves the PDB through _NT_SYMBOL_PATH, which starts with the
-        // plugin's store (symsrv_install_path()), so it finds a local file
-        // instead of going to the network from the main thread.
         static const char *PDB_NODE_NAME = "$ pdb";
         const int PDB_DLLBASE_NODE_IDX  = 0;
         const int PDB_DLLNAME_NODE_IDX  = 0;
         const int PDB_CC_USER_WITH_DATA = 3;
         //
-        // The plugin opens the file named here. The module path is the
-        // recording's, so a UNC or device path (which would make Windows
-        // contact another host) is never handed over; the PDB in the store,
-        // which the plugin also accepts, stands in for it. So does a local
-        // path with no file behind it.
-        std::string input = path;
-        if ( !is_local_drive_path(input.c_str()) || !qfileexist(input.c_str()) )
-            input = symbol_store_path(pdb.name.c_str(), pdb.signature.c_str()).c_str();
+        // The plugin opens the file named here: the PDB in the store, which
+        // the caller has (fetch_pdb said Cached) and which is the recorded
+        // image's by its signature. Not the module's path: that names a file
+        // on this machine, which may be another build of the DLL (another
+        // Windows patch level), and the plugin would then look up and apply
+        // that build's PDB, downloading it from the main thread. Nor a UNC
+        // or device path, which would make Windows contact another host.
+        std::string input = symbol_store_path(pdb.name.c_str(), pdb.signature.c_str()).c_str();
+        if ( !input.empty() && !qfileexist(input.c_str()) )
+            input.clear();
         if ( input.empty() )
         {
             report_missing_pdb(path, pdb);

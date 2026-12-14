@@ -23,7 +23,7 @@ namespace idattd
             "A narrower scope replays much less of the trace.\n"
             "\n"
             "<~S~cope:b:0:40::>\n"
-            "<~C~olour:K::6::>\n"
+            "<~C~olor:K::6::>\n"
             "\n";
         qstrvec_t items;
         scope_items(mgr, ea, &items);

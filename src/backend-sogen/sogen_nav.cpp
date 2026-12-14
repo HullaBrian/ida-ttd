@@ -242,16 +242,53 @@ namespace idattd::sogen
     // reports that no entering call was found instead of walking forever.
     static const uint64_t kNavFrameWalk = 1ull << 22;
 
-    // The step of the ret that returned from the call at 'call_step' on 'tid'.
-    // From calls_to, which pairs a call with its ret through the stack slot
-    // of the return address, so it is exact under recursion.
-    std::optional<uint64_t> return_of(ttd::trace &t, uint64_t call_step, uint32_t tid)
+    // Whether the reader pairs a call with its ret (calls_to's return_step):
+    // it finds the ret through the stack slot the call wrote its return
+    // address to, so it needs the recording's read and write events, which
+    // the sogen_record_reads/_writes settings can leave out.
+    bool pairs_returns(ttd::trace &t)
     {
-        std::optional<ttd::access_event> entry = t.next_instruction(call_step, tid);
+        const uint64_t RW = (uint64_t)ttd::access_kind::read | (uint64_t)ttd::access_kind::write;
+        return t.has_access_data() && (t.access_mask() & RW) == RW;
+    }
+
+    // The step of the ret that came back to 'ra' on 'tid' after step 'from':
+    // the ret just before the thread's next execution of 'ra'. Index lookups
+    // only. Not exact under recursion through the same call site, where an
+    // inner call's return lands on 'ra' first.
+    std::optional<uint64_t> ret_landing_on(ttd::trace &t, uint64_t ra, uint64_t from, uint32_t tid)
+    {
+        const uint64_t X = (uint64_t)ttd::access_kind::execute;
+        uint64_t s = from;
+        for ( int k = 0; k < 64; k++ )
+        {
+            std::optional<ttd::access_event> ev = t.next_access(ra, 1, s, X);
+            if ( !ev )
+                return std::nullopt;
+            s = ev->step;
+            if ( ev->ip != ra || t.thread_at(ev->step).value_or(0) != tid )
+                continue;
+            std::optional<ttd::access_event> prev = t.previous_instruction(ev->step, tid);
+            if ( prev && is_ret_insn(*prev) )
+                return prev->step;
+        }
+        return std::nullopt;
+    }
+
+    // The step of the ret that returned from the call 'call' on 'tid'. From
+    // calls_to, which pairs a call with its ret through the stack slot of
+    // the return address, so it is exact under recursion; in a recording
+    // without the events for that, the first ret landing on the return
+    // address.
+    std::optional<uint64_t> return_of(ttd::trace &t, const ttd::access_event &call, uint32_t tid)
+    {
+        std::optional<ttd::access_event> entry = t.next_instruction(call.step, tid);
         if ( !entry )
             return std::nullopt;
+        if ( !pairs_returns(t) )
+            return ret_landing_on(t, call.ip + call.size, entry->step, tid);
         for ( const ttd::call_event &e : t.calls_to(entry->ip, entry->step, entry->step) )
-            if ( e.step == call_step && e.return_step != UINT64_MAX )
+            if ( e.step == call.step && e.return_step != UINT64_MAX )
                 return e.return_step;
         return std::nullopt;
     }
@@ -297,7 +334,7 @@ namespace idattd::sogen
                 {
                     if ( is_call_insn(*cur) )
                     {
-                        if ( std::optional<uint64_t> ret = return_of(t, cur->step, tid) )
+                        if ( std::optional<uint64_t> ret = return_of(t, *cur, tid) )
                         {
                             dest = *ret;            // just after the ret
                             stop = ITTD_STOP_STEPPED;
@@ -411,7 +448,7 @@ namespace idattd::sogen
             }
             else if ( forward )
             {
-                std::optional<uint64_t> ret = return_of(t, call->step, tid);
+                std::optional<uint64_t> ret = return_of(t, *call, tid);
                 if ( !ret )
                 {
                     c->owner->error.set("this frame does not return within the recording");

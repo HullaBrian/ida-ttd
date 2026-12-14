@@ -3,7 +3,7 @@
 A real tree control (columns, expand arrows, theme colors) is a Qt widget,
 and Hex-Rays steer plugins away from Qt in C++ (it ties the binary to IDA's
 exact Qt build) towards PySide6 in IDAPython. The plugin builds the tree; this
-draws it, fetching it with ttd("ui.calltree") and travelling with
+draws it, fetching it with ttd("ui.calltree") and traveling with
 ttd("ui.travel POS"), the same commands a test uses. Without IDAPython,
 src/ui/ui_calltree.cpp falls back to a text view.
 

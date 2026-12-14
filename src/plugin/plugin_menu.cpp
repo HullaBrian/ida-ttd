@@ -101,7 +101,7 @@ namespace idattd
                 SETTINGS_ACTION, "Settings...", &g_settingsHandler, this, nullptr,
                 "ida-ttd's settings (symbol downloads, automatic coverage and call-site "
                 "comments, fork length, Sogen recording, ...), in the IDA Settings Editor. "
-                "Changes apply from the next stop of the replay", -1));
+                "Changes apply from the next TTD command or stop", -1));
         }
 
         // From scratch, in order. Deleting a menu takes its items with it;

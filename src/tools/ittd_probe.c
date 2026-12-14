@@ -272,6 +272,9 @@ int main(int argc, char **argv)
         rs.emulation_root = getenv("ITTD_PROBE_RECORD_ROOT");
         rs.network = getenv("ITTD_PROBE_NET") != NULL ? ITTD_NET_LIVE : ITTD_NET_OFFLINE;
         rs.elevated = getenv("ITTD_PROBE_ELEVATED") != NULL ? 1 : 0;
+        /* ITTD_ACCESS_* kinds to keep (e.g. 4: execute only); unset keeps all. */
+        rs.access_mask = getenv("ITTD_PROBE_RECORD_ACCESS") != NULL
+                       ? (uint32_t)strtoul(getenv("ITTD_PROBE_RECORD_ACCESS"), NULL, 0) : 0;
         rs.log = probe_log;
         rs.log_ctx = &g_log_lines;
         /* Without consent, nothing runs against this machine. */
@@ -561,7 +564,8 @@ int main(int argc, char **argv)
         /* The middle may be a sequence's first step (Microsoft: a key frame,
            where the next instruction can be in another sequence): the checks
            below start a few instructions on, where a step is one position. */
-        api->nav_step(c, 4, &stop);
+        for ( int k = 0; k < 4; k++ )
+            api->nav_step(c, 1, &stop);
         api->cursor_position(c, &mid);
         stop = -1;
         t0 = now_ms();
@@ -1938,7 +1942,7 @@ int main(int argc, char **argv)
                 if ( len > sizeof(mem) )
                     len = sizeof(mem);
                 sampled++;
-                /* A string's position is where it is complete: travelling
+                /* A string's position is where it is complete: traveling
                    there must show all of it, not all but the last write
                    (the user saw "google.co" for "google.com"). One step
                    later is counted apart, as that off-by-one. */

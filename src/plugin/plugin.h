@@ -153,6 +153,7 @@ namespace idattd
         void do_after_stop();                 // timer body: post-stop view work
         static int idaapi refocus_cb(void *ud);
         void do_auto_coverage();              // timer body: sweep the current function
+        void refresh_after_auto(bool changed, bool retyped);  // views, after it
         bool auto_coverage_wanted(ea_t start) const;
         bool auto_indirect_wanted(ea_t start) const;
         bool auto_condmoves_wanted(ea_t start) const;

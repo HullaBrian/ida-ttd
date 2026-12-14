@@ -644,10 +644,13 @@ namespace idattd
     // one syscall at a time, so a return belongs to that thread's latest
     // call before it; every call is kept in that order, the settled ones
     // included, so a later return is never taken for an earlier call's.
-    // 'calls' is in position order. False when stopped.
+    // 'calls' is in position order. False when stopped, or when the replay
+    // could not run ('*failedp': nothing was settled, so nothing is to be
+    // kept as the results).
     static bool collect_kernel_returns(const MsTtdBackend *backend, std::vector<CensusSyscall> *callsp,
-                                       ProgressSink *progress, bool *truncatedp)
+                                       ProgressSink *progress, bool *truncatedp, bool *failedp)
     {
+        *failedp = false;
         std::vector<CensusSyscall> &calls = *callsp;
         const bool is64 = backend->is64();
         bool truncated = false;
@@ -709,6 +712,11 @@ namespace idattd
                 arm.on_watchpoint(on_exec);
                 complete = arm.sweep(TtdPosition::Min, TtdPosition::Max, progress);
             }
+            else
+            {
+                *failedp = true;
+                complete = false;
+            }
         }
         *truncatedp = truncated;
         return complete;
@@ -757,7 +765,7 @@ namespace idattd
 
         // A seek each, about 17 ms: a million syscalls past the cache was
         // hours on one cursor. Spread over worker cursors like
-        // read_memory_at, in position order so neighbours share a worker.
+        // read_memory_at, in position order so neighbors share a worker.
         std::sort(missing.begin(), missing.end(), [&](size_t a, size_t b)
         {
             return positions[a] < positions[b];
@@ -930,10 +938,13 @@ namespace idattd
         {
             with_results = c->calls;
             ScaledProgress second(progress, fresh ? 90 : 0, fresh ? 10 : 100);
-            bool trunc = false;
-            const bool complete = collect_kernel_returns(this, &with_results, &second, &trunc);
-            r.cancelled = !complete;
-            r.truncated = r.truncated || trunc;
+            bool trunc = false, failed = false;
+            const bool complete = collect_kernel_returns(this, &with_results, &second, &trunc, &failed);
+            // A replay that could not run leaves the listing without results
+            // (each reads 0, which is STATUS_SUCCESS): said as truncated, and
+            // not kept, so the next listing tries again.
+            r.cancelled = !complete && !failed;
+            r.truncated = r.truncated || trunc || failed;
             calls = &with_results;
             if ( complete )
             {

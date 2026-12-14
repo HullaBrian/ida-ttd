@@ -7,8 +7,8 @@
 // abi/ida_ttd_backend.h. It reads a recording through Sogen's trace reader
 // and cpu_view, and replays one in Sogen's emulator (forks, replay scans,
 // recording a program). Of ida-ttd it uses only the ABI header,
-// common/local_path.h and common/write_scans.h, and it never sees an IDA
-// type.
+// common/local_path.h, common/write_scans.h and common/byte_search.h, and it
+// never sees an IDA type.
 //
 // Sogen is GPL-2.0-only, so ida-ttd-sogen.dll is a GPL-2.0 binary, and these
 // files, which are only ever built into it, are GPL-2.0-only too
@@ -28,8 +28,8 @@
 //  - sogen_emulator.cpp registry hives, fork settings, the log relay, the
 //                       network gate, and the emulators everything replays in
 //  - sogen_fork.cpp     forks, writing a recording, record_program
-//  - sogen_scans.cpp    replay scans, scans of the recorded writes,
-//                       read_memory_at
+//  - sogen_scans.cpp    replay scans, scans of the recorded writes, the byte
+//                       search, read_memory_at
 //  - sogen_backend.cpp  the ABI table and the export
 //
 // Only the emulator, fork and scans files include Sogen's emulator.
@@ -664,6 +664,8 @@ namespace idattd::sogen
     std::optional<ttd::access_event> entering_call(ttd::trace &t, uint64_t pos, uint32_t tid,
                                                    uint64_t max_back, bool check_sp = true,
                                                    const ittd_progress *progress = nullptr);
+    bool pairs_returns(ttd::trace &t);
+    std::optional<uint64_t> ret_landing_on(ttd::trace &t, uint64_t ra, uint64_t from, uint32_t tid);
 
     // sogen_emulator.cpp
     std::string manifest_value(const ttd::trace &t, std::string_view key);

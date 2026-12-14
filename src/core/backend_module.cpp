@@ -324,10 +324,33 @@ namespace idattd
             for ( const Breakpoint &b : bpts )
                 v.push_back(to_abi(b));
             // The ABI answers for the whole set.
-            bool ok = m_api->nav_breakpoints(m_c, v.data(), v.size()) == ITTD_OK;
-            if ( accepted != nullptr )
-                accepted->assign(bpts.size(), ok);
-            return ok;
+            if ( m_api->nav_breakpoints(m_c, v.data(), v.size()) == ITTD_OK )
+            {
+                if ( accepted != nullptr )
+                    accepted->assign(bpts.size(), true);
+                return true;
+            }
+            // Refused, perhaps for one of them: find which by growing the set
+            // one breakpoint at a time, so a single bad one does not take the
+            // others with it (the core would otherwise drop them all while
+            // the backend may still have some armed). Sets are small, and
+            // setting one only arms watchpoints.
+            std::vector<ittd_breakpoint> good;
+            bool last_ok = true;
+            for ( size_t i = 0; i < v.size(); i++ )
+            {
+                good.push_back(v[i]);
+                last_ok = m_api->nav_breakpoints(m_c, good.data(), good.size()) == ITTD_OK;
+                if ( !last_ok )
+                    good.pop_back();
+                else if ( accepted != nullptr )
+                    (*accepted)[i] = true;
+            }
+            // What the backend holds after a refusal is its own business: arm
+            // exactly the accepted ones.
+            if ( !last_ok )
+                m_api->nav_breakpoints(m_c, good.data(), good.size());
+            return false;
         }
 
         qstring take_notice() override
@@ -1464,9 +1487,15 @@ namespace idattd
         if ( api == nullptr || api->abi_version < ITTD_ABI_LAYOUT || api->id == nullptr
           || api->size < offsetof(ittd_backend_api, set_log) )
         {
-            msg("[ida-ttd] the backend %s does not speak backend ABI version %u (or a later "
-                "one with the same layout); skipped. It was built for a different ida-ttd.\n",
-                path.c_str(), ITTD_ABI_VERSION);
+            if ( api == nullptr )
+                msg("[ida-ttd] the backend %s refused backend ABI version %u; skipped. It was "
+                    "built for a different ida-ttd.\n", path.c_str(), ITTD_ABI_VERSION);
+            else if ( api->abi_version < ITTD_ABI_LAYOUT )
+                msg("[ida-ttd] the backend %s speaks backend ABI version %u, and this ida-ttd needs "
+                    "%u or later; skipped.\n", path.c_str(), api->abi_version, ITTD_ABI_LAYOUT);
+            else
+                msg("[ida-ttd] the backend %s has an incomplete table (no id, or shorter than "
+                    "version %u's); skipped.\n", path.c_str(), ITTD_ABI_LAYOUT);
             FreeLibrary(h);
             return;
         }

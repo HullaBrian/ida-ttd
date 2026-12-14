@@ -10,8 +10,8 @@ namespace idattd::win32meta {
         constexpr uint8_t kInOut = AttrIn | AttrOut;
         constexpr uint8_t kInOpt = AttrIn | AttrOptional;
 
-        // Every parameter below is pointer-sized or smaller, so the x86 footprint is
-        // 4 in all but the one 64-bit case, which is why BuiltinParam defaults it.
+        // Every parameter below is pointer-sized or smaller, so its x86 footprint
+        // is 4, which is why BuiltinParam defaults it.
         constexpr uint16_t kPtr = 8;
 
         // -------------------------------------------------------------------
@@ -185,6 +185,27 @@ namespace idattd::win32meta {
             { "Buffer", "char*",       ArgKind::AnsiString, kOut, 1 },
             { "Format", "const char*", ArgKind::AnsiString, kIn,  1 },
         };
+        // ntdll's swprintf is the old one without a count:
+        // int swprintf(wchar_t *Buffer, const wchar_t *Format, ...)
+        constexpr BuiltinParam kSwprintf[] = {
+            { "Buffer", "wchar_t*",       ArgKind::WideString, kOut, 2 },
+            { "Format", "const wchar_t*", ArgKind::WideString, kIn,  2 },
+        };
+        // The _l variants take the locale before the va_list.
+        constexpr BuiltinParam kVsnprintfL[] = {
+            { "Buffer", "char*",       ArgKind::AnsiString, kOut,   1 },
+            { "Count",  "size_t",      ArgKind::Integer,    kIn,    8 },
+            { "Format", "const char*", ArgKind::AnsiString, kIn,    1 },
+            { "Locale", "_locale_t",   ArgKind::Pointer,    kInOpt, 0 },
+            { "Args",   "va_list",     ArgKind::Pointer,    kInOpt, 0 },
+        };
+        constexpr BuiltinParam kVsnwprintfL[] = {
+            { "Buffer", "wchar_t*",       ArgKind::WideString, kOut,   2 },
+            { "Count",  "size_t",         ArgKind::Integer,    kIn,    8 },
+            { "Format", "const wchar_t*", ArgKind::WideString, kIn,    2 },
+            { "Locale", "_locale_t",      ArgKind::Pointer,    kInOpt, 0 },
+            { "Args",   "va_list",        ArgKind::Pointer,    kInOpt, 0 },
+        };
 
         constexpr BuiltinParam kBsearch[] = {
             { "Key",     "const void*", ArgKind::Pointer, kIn, 0 },
@@ -270,11 +291,11 @@ namespace idattd::win32meta {
 
             // --- formatting ---
             fn("_vsnprintf", "ntdll.dll", kVsnprintf),
-            fn("_vsnprintf_l", "ntdll.dll", kVsnprintf),
+            fn("_vsnprintf_l", "ntdll.dll", kVsnprintfL),
             fn("_vsnwprintf", "ntdll.dll", kVsnwprintf),
-            fn("_vsnwprintf_l", "ntdll.dll", kVsnwprintf),
+            fn("_vsnwprintf_l", "ntdll.dll", kVsnwprintfL),
             fn("sprintf", "ntdll.dll", kSprintf),
-            fn("swprintf", "ntdll.dll", kSprintf),
+            fn("swprintf", "ntdll.dll", kSwprintf),
 
             // --- allocation ---
             fn("malloc", "ntdll.dll", kMalloc),

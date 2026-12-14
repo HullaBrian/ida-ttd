@@ -1,5 +1,6 @@
 #include "ui/scope.h"
 #include "debugger/trace_manager.h"
+#include "common/symbols.h"
 
 namespace idattd
 {
@@ -60,15 +61,14 @@ namespace idattd
         {
             case SCOPE_FUNCTION:
             {
-                func_entry_info_t fi;
-                if ( !get_func_entry_info(&fi, ea) )
+                out = function_chunks(ea);
+                if ( out.empty() )
                 {
                     warning("There is no defined function at 0x%llX.\n\n"
                             "Define one first, or %s the whole module instead.",
                             (uint64_t)ea, what);
                     return false;
                 }
-                out.push_back({ fi.start_ea, fi.end_ea });
                 return true;
             }
 

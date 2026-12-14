@@ -855,7 +855,7 @@ namespace idattd
 
         // The registers at each of 'positions', in the same order; an entry
         // whose 'have' is 0 could not be reconstructed. A batch because
-        // neighbouring positions share work (ittd_backend_api::regs_at). The
+        // neighboring positions share work (ittd_backend_api::regs_at). The
         // default seeks a scratch cursor per position.
         virtual QueryResult registers_at(const std::vector<Position> &positions,
                                          std::vector<ittd_regs> *out,
