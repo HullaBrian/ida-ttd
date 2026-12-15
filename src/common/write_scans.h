@@ -100,71 +100,23 @@ namespace idattd::scans
         // entry an address's later offers land on.
         void inspect(uint64_t address, const std::vector<uint8_t> &bytes, const Pos &pos)
         {
-            scan_ascii(address, bytes.data(), bytes.size(), pos);
-            scan_wide(address, bytes.data(), bytes.size(), pos);
+            find(address, bytes.data(), bytes.size(), [&](uint64_t a, bool wide, std::string &&value)
+            {
+                offer(a, pos, wide, value);
+            });
         }
 
-        // fn(uint64_t address, const Entry &): addresses ascending, then each
-        // address's entries in the order they were first added.
+        // inspect() in two halves. find() calls fn(address, wide, value) for
+        // each string the window shows, in the order inspect offers them, and
+        // records nothing: it reads only the bytes and the minimum, so
+        // windows can be searched on other threads. offer() records one, as
+        // inspect does; the offers must come in the order inspect would make
+        // them, since the first one of a text keeps its position.
         template <typename Fn>
-        void for_each(Fn fn) const
+        void find(uint64_t address, const uint8_t *p, size_t size, Fn &&fn) const
         {
-            for ( const auto &[address, entries] : m_entries )
-                for ( const Entry &e : entries )
-                    fn(address, e);
-        }
-
-    private:
-        size_t m_minimum;
-        size_t m_cap;
-        size_t m_count = 0;
-        std::map<uint64_t, std::vector<Entry>> m_entries;
-
-        // A run of printable bytes counts only when the window shows the NUL
-        // after it. A run cut off by the window's end may continue, and the
-        // overlapping next window sees it whole.
-        void scan_ascii(uint64_t address, const uint8_t *p, size_t size, const Pos &pos)
-        {
-            size_t i = 0;
-            while ( i < size )
-            {
-                if ( !detail::printable(p[i]) )
-                {
-                    i++;
-                    continue;
-                }
-                size_t e = i;
-                while ( e < size && detail::printable(p[e]) )
-                    e++;
-                const size_t len = e - i;
-                if ( len >= m_minimum && len <= kStringMaximum && e < size && p[e] == 0 )
-                    offer(address + i, pos, false, std::string(reinterpret_cast<const char *>(p + i), len));
-                i = e;
-            }
-        }
-
-        // Every offset is tried, odd ones too, since a wide string need not
-        // be aligned. An offset that continues the pair two bytes before it
-        // is inside a string, not a start.
-        void scan_wide(uint64_t address, const uint8_t *p, size_t size, const Pos &pos)
-        {
-            std::string text;
-            for ( size_t i = 0; i + 1 < size; i++ )
-            {
-                if ( !detail::wide_pair(p, size, i) )
-                    continue;
-                if ( i >= 2 && detail::wide_pair(p, size, i - 2) )
-                    continue;
-                text.clear();
-                size_t k = i;
-                while ( text.size() < kStringMaximum && detail::wide_pair(p, size, k) )
-                {
-                    text.push_back(char(p[k]));
-                    k += 2;
-                }
-                if ( text.size() >= m_minimum && k + 1 < size && p[k] == 0 && p[k + 1] == 0 )
-                    offer(address + i, pos, true, text);
-            }
+            scan_ascii(address, p, size, fn);
+            scan_wide(address, p, size, fn);
         }
 
         void offer(uint64_t address, const Pos &pos, bool wide, const std::string &value)
@@ -199,6 +151,71 @@ namespace idattd::scans
                 it = m_entries.emplace(address, std::vector<Entry>()).first;
             it->second.push_back(Entry{ pos, wide, value });
             m_count++;
+        }
+
+        // fn(uint64_t address, const Entry &): addresses ascending, then each
+        // address's entries in the order they were first added.
+        template <typename Fn>
+        void for_each(Fn fn) const
+        {
+            for ( const auto &[address, entries] : m_entries )
+                for ( const Entry &e : entries )
+                    fn(address, e);
+        }
+
+    private:
+        size_t m_minimum;
+        size_t m_cap;
+        size_t m_count = 0;
+        std::map<uint64_t, std::vector<Entry>> m_entries;
+
+        // A run of printable bytes counts only when the window shows the NUL
+        // after it. A run cut off by the window's end may continue, and the
+        // overlapping next window sees it whole.
+        template <typename Fn>
+        void scan_ascii(uint64_t address, const uint8_t *p, size_t size, Fn &fn) const
+        {
+            size_t i = 0;
+            while ( i < size )
+            {
+                if ( !detail::printable(p[i]) )
+                {
+                    i++;
+                    continue;
+                }
+                size_t e = i;
+                while ( e < size && detail::printable(p[e]) )
+                    e++;
+                const size_t len = e - i;
+                if ( len >= m_minimum && len <= kStringMaximum && e < size && p[e] == 0 )
+                    fn(address + i, false, std::string(reinterpret_cast<const char *>(p + i), len));
+                i = e;
+            }
+        }
+
+        // Every offset is tried, odd ones too, since a wide string need not
+        // be aligned. An offset that continues the pair two bytes before it
+        // is inside a string, not a start.
+        template <typename Fn>
+        void scan_wide(uint64_t address, const uint8_t *p, size_t size, Fn &fn) const
+        {
+            std::string text;
+            for ( size_t i = 0; i + 1 < size; i++ )
+            {
+                if ( !detail::wide_pair(p, size, i) )
+                    continue;
+                if ( i >= 2 && detail::wide_pair(p, size, i - 2) )
+                    continue;
+                text.clear();
+                size_t k = i;
+                while ( text.size() < kStringMaximum && detail::wide_pair(p, size, k) )
+                {
+                    text.push_back(char(p[k]));
+                    k += 2;
+                }
+                if ( text.size() >= m_minimum && k + 1 < size && p[k] == 0 && p[k + 1] == 0 )
+                    fn(address + i, true, std::string(text));
+            }
         }
     };
 

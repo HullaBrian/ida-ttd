@@ -8,6 +8,7 @@
 #include "backend-sogen/sogen_insn.h"
 
 #include <set>
+#include <thread>
 
 namespace idattd::sogen
 {
@@ -855,6 +856,10 @@ namespace idattd::sogen
         }
     }
 
+    // Readers walking call chains at once, the query's own included: each
+    // holds its own decoded chunks.
+    static const size_t kMaxChainWorkers = 8;
+
     // The memory map at the start and every change to it, from the trace's
     // memory regions section (format section 17). Each entry is what
     // NtQueryVirtualMemory showed for its range from its position on, i.e.
@@ -884,6 +889,10 @@ namespace idattd::sogen
             const uint64_t main_base = mainm != nullptr ? mainm->base : UINT64_MAX;
             const uint64_t start = first_position(t);
             set_truncated(out_truncated, v.size(), cap, buf != nullptr);
+            // The changes a syscall made, whose call chains are walked after
+            // the rest is filled: the entry's index and the syscall's step.
+            std::vector<std::pair<size_t, uint64_t>> chains;
+            size_t converting = 0;
             auto conv = [&](const ttd::memory_region &r)
             {
                 ittd_mapping_change m{};
@@ -914,7 +923,7 @@ namespace idattd::sogen
                 if ( it != sys.end() && it->step == r.step )
                 {
                     m.call_pos = before_step(it->step);
-                    syscall_chain(reader.trace(), it->step, m.tid, mods, main_base, &m);
+                    chains.emplace_back(converting, it->step);
                 }
                 return m;
             };
@@ -922,27 +931,89 @@ namespace idattd::sogen
                 *out_count = v.size();
             if ( buf == nullptr )
                 return ITTD_OK;
-            // Each change made by a syscall walks back for its call chain
-            // (syscall_chain), so thousands of allocations take a while:
-            // with progress and Cancel, unlike a plain fill().
             const size_t n = std::min(v.size(), cap);
-            for ( size_t i = 0; i < n; i++ )
+            for ( converting = 0; converting < n; converting++ )
+                buf[converting] = conv(v[converting]);
+
+            // Each change made by a syscall walks back for its call chain
+            // (syscall_chain): an instruction at a time through up to 32
+            // frames, some 8 ms a change, so thousands of allocations took
+            // seconds one after another. The walks are independent: workers
+            // share them out, each on a reader of its own (a ttd::trace is
+            // not to be used from two threads), the calling thread among
+            // them, since only it may report progress and ask about Cancel.
+            if ( chains.empty() )
+                return ITTD_OK;
+            std::atomic<size_t> next{0}, done{0};
+            std::atomic<bool> stop{false};
+            std::exception_ptr failure;
+            std::mutex failure_mtx;
+            auto work = [&](ttd::trace &own, bool reports)
             {
-                if ( (i & 63) == 0 && progress != nullptr )
+                try
                 {
-                    if ( progress->cancelled != nullptr && progress->cancelled(progress->ud) != 0 )
+                    for ( ;; )
                     {
-                        // What was filled, so the rest is not read as
-                        // (empty) changes.
-                        if ( out_count != nullptr )
-                            *out_count = i;
-                        b->error.set("cancelled");
-                        return ITTD_E_CANCELLED;
+                        if ( stop.load(std::memory_order_relaxed) )
+                            return;
+                        if ( reports && progress != nullptr )
+                        {
+                            if ( progress->cancelled != nullptr && progress->cancelled(progress->ud) != 0 )
+                            {
+                                stop = true;
+                                return;
+                            }
+                            if ( progress->report != nullptr )
+                                progress->report(progress->ud, uint32_t(done.load() * 1000 / chains.size()));
+                        }
+                        const size_t k = next.fetch_add(1);
+                        if ( k >= chains.size() )
+                            return;
+                        ittd_mapping_change &m = buf[chains[k].first];
+                        syscall_chain(own, chains[k].second, m.tid, mods, main_base, &m);
+                        done.fetch_add(1);
                     }
-                    if ( progress->report != nullptr )
-                        progress->report(progress->ud, uint32_t(i * 1000 / n));
                 }
-                buf[i] = conv(v[i]);
+                catch ( ... )
+                {
+                    std::lock_guard<std::mutex> lock(failure_mtx);
+                    if ( !failure )
+                        failure = std::current_exception();
+                    stop = true;
+                }
+            };
+            // Few walks are not worth a reader each (opening one reads the
+            // trace's tables, tens of milliseconds).
+            const size_t hw = std::max<size_t>(std::thread::hardware_concurrency(), 1);
+            const size_t helpers = std::min<size_t>({ hw - 1, kMaxChainWorkers - 1, chains.size() / 16 });
+            std::vector<std::thread> threads;
+            for ( size_t w = 0; w < helpers; w++ )
+                threads.emplace_back([&]()
+                {
+                    std::unique_ptr<ttd::trace> own;
+                    try
+                    {
+                        own = open_forward_trace(b->path);
+                    }
+                    catch ( ... )
+                    {
+                        return;         // the others do its share
+                    }
+                    work(*own, false);
+                });
+            work(reader.trace(), true);
+            for ( std::thread &th : threads )
+                th.join();
+            if ( failure )
+                std::rethrow_exception(failure);
+            if ( stop )
+            {
+                // Some chains are missing: an answer with holes would look
+                // complete.
+                if ( out_count != nullptr )
+                    *out_count = 0;
+                b->error.set("cancelled");
+                return ITTD_E_CANCELLED;
             }
             return ITTD_OK;
         });

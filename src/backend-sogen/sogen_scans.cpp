@@ -14,6 +14,10 @@
 #include <ttd_string_scan.hpp>
 #include <ttd_buffer_scan.hpp>
 
+#include <condition_variable>
+#include <deque>
+#include <thread>
+
 namespace idattd::sogen
 {
     // ------------------------------------------------------------ replay scans
@@ -445,6 +449,188 @@ namespace idattd::sogen
         return value.substr(0, fitted_length(value, sizeof(ittd_string_hit::text)));
     }
 
+    // The string scanner's search of each window, on worker threads.
+    //
+    // scan_recorded_writes reads some 1 KiB of memory around every write the
+    // program made and searches it for strings: over 4 GB searched on
+    // test-sample.sogttd, two thirds of the pass's time. The search depends
+    // only on the bytes (StringScan::find), so the windows go out in batches
+    // to workers while the pass reads on, and what each batch found is
+    // offered on this thread in the order the windows were read: the same
+    // offers in the same order as searching each window where it was read.
+    class ParallelStringFind
+    {
+      public:
+        ParallelStringFind(scans::StringScan<uint64_t> &scan, size_t workers) : m_scan(scan)
+        {
+            for ( size_t i = 0; i < workers; i++ )
+                m_threads.emplace_back([this]() { work(); });
+            m_cur = std::make_unique<Batch>();
+        }
+
+        ~ParallelStringFind()
+        {
+            {
+                std::lock_guard<std::mutex> lock(m_mtx);
+                m_stop = true;
+            }
+            m_ready.notify_all();
+            for ( std::thread &th : m_threads )
+                th.join();
+        }
+
+        // Room for a window of 'n' bytes at 'address', read as memory held
+        // them at 'step'. keep() searches it, drop() forgets it.
+        uint8_t *window(uint64_t address, size_t n, uint64_t step)
+        {
+            Batch &b = *m_cur;
+            const size_t off = b.bytes.size();
+            b.bytes.resize(off + n);
+            b.wins.push_back(Window{ address, off, n, step });
+            return b.bytes.data() + off;
+        }
+
+        void keep()
+        {
+            if ( m_cur->bytes.size() >= kBatchBytes )
+                submit();
+        }
+
+        void drop()
+        {
+            Batch &b = *m_cur;
+            b.bytes.resize(b.wins.back().off);
+            b.wins.pop_back();
+        }
+
+        // Every window searched and its strings offered.
+        void finish()
+        {
+            if ( !m_cur->wins.empty() )
+                submit();
+            offer_done(0);
+        }
+
+      private:
+        static constexpr size_t kBatchBytes = 1u << 20;
+
+        struct Window
+        {
+            uint64_t address = 0;
+            size_t   off = 0, size = 0;
+            uint64_t step = 0;
+        };
+        struct Found
+        {
+            uint64_t    address = 0, step = 0;
+            bool        wide = false;
+            std::string value;
+        };
+        struct Batch
+        {
+            std::vector<uint8_t> bytes;
+            std::vector<Window>  wins;
+            std::vector<Found>   found;
+            std::exception_ptr   failure;
+            bool                 done = false;
+        };
+
+        scans::StringScan<uint64_t>        &m_scan;
+        std::vector<std::thread>            m_threads;
+        std::unique_ptr<Batch>              m_cur;
+        std::deque<std::unique_ptr<Batch>>  m_inflight;     // submitted, in order (this thread's)
+        std::mutex                          m_mtx;
+        std::condition_variable             m_ready;        // a batch to search, or stop
+        std::condition_variable             m_finished;     // a batch searched
+        std::deque<Batch *>                 m_queue;        // submitted, not yet taken
+        bool                                m_stop = false;
+
+        void search(Batch &b) const
+        {
+            for ( const Window &w : b.wins )
+                m_scan.find(w.address, b.bytes.data() + w.off, w.size,
+                            [&](uint64_t address, bool wide, std::string &&value)
+                {
+                    b.found.push_back(Found{ address, w.step, wide, std::move(value) });
+                });
+        }
+
+        void work()
+        {
+            for ( ;; )
+            {
+                Batch *b = nullptr;
+                {
+                    std::unique_lock<std::mutex> lock(m_mtx);
+                    m_ready.wait(lock, [this]() { return m_stop || !m_queue.empty(); });
+                    if ( m_queue.empty() )
+                        return;
+                    b = m_queue.front();
+                    m_queue.pop_front();
+                }
+                try
+                {
+                    search(*b);
+                }
+                catch ( ... )
+                {
+                    b->failure = std::current_exception();
+                }
+                {
+                    std::lock_guard<std::mutex> lock(m_mtx);
+                    b->done = true;
+                }
+                m_finished.notify_all();
+            }
+        }
+
+        void submit()
+        {
+            std::unique_ptr<Batch> b = std::move(m_cur);
+            m_cur = std::make_unique<Batch>();
+            if ( m_threads.empty() )
+            {
+                search(*b);
+                b->done = true;
+                m_inflight.push_back(std::move(b));
+            }
+            else
+            {
+                {
+                    std::lock_guard<std::mutex> lock(m_mtx);
+                    m_queue.push_back(b.get());
+                }
+                m_inflight.push_back(std::move(b));
+                m_ready.notify_one();
+            }
+            // A few batches a worker in flight: enough to keep them busy,
+            // without holding the pass's whole output.
+            offer_done(m_threads.size() * 4);
+        }
+
+        // Offer what the oldest batches found, waiting while more than
+        // 'keep' are in flight; with 0, until none is.
+        void offer_done(size_t keep)
+        {
+            while ( !m_inflight.empty() )
+            {
+                Batch &b = *m_inflight.front();
+                {
+                    std::unique_lock<std::mutex> lock(m_mtx);
+                    if ( m_inflight.size() > keep )
+                        m_finished.wait(lock, [&b]() { return b.done; });
+                    else if ( !b.done )
+                        return;
+                }
+                if ( b.failure )
+                    std::rethrow_exception(b.failure);
+                for ( const Found &f : b.found )
+                    m_scan.offer(f.address, f.step, f.wide, f.value);
+                m_inflight.pop_front();
+            }
+        }
+    };
+
     // One pass over the recording for both answers. 'string_minimum' is the
     // shortest string kept. Without 'strings_out' the string scanner does not
     // run: it is most of the pass's work (a read of memory around every
@@ -468,13 +654,14 @@ namespace idattd::sogen
         using namespace idattd::scans;
         StringScan<uint64_t> strings(string_minimum);
         BufferScan<uint64_t> buffers(250000);       // Sogen's: instructions
+        // The search beside this thread's reading: up to 6 workers, more
+        // than keep up with it.
+        const size_t hw = std::max<size_t>(std::thread::hardware_concurrency(), 1);
+        ParallelStringFind finder(strings, want_strings ? std::min<size_t>(hw - 1, 6) : 0);
 
         const uint64_t start = t.start_position();
         const uint64_t last  = last_position(t);
 
-        // One buffer reused for every read: this runs after each instruction
-        // that wrote, and shadow.read fills all of what it is given.
-        std::vector<uint8_t> window;
         // Cancel is checked per chunk while the start's memory is scanned:
         // every committed region, which can be hundreds of megabytes, before
         // the event loop's own checks begin.
@@ -488,12 +675,13 @@ namespace idattd::sogen
                     start_ctl.check();
                 const uint64_t b = off > kStringContext ? off - kStringContext : 0;
                 const uint64_t e = std::min<uint64_t>(size, off + kScanChunk + kStringContext);
-                window.resize(size_t(e - b));
-                if ( shadow.read(address + b, window.size(), window.data(), read_at) )
+                uint8_t *window = finder.window(address + b, size_t(e - b), step);
+                if ( shadow.read(address + b, size_t(e - b), window, read_at) )
                 {
-                    strings.inspect(address + b, window, step);
+                    finder.keep();
                     continue;
                 }
+                finder.drop();
                 // Part of the window is unreadable: read it a page at a time,
                 // on whole-page boundaries. Pieces taken from the window's
                 // own (unaligned) start would each straddle the unmapped page
@@ -502,9 +690,11 @@ namespace idattd::sogen
                 for ( uint64_t p = address + b; p < hi; )
                 {
                     const uint64_t next = std::min<uint64_t>(hi, (p & ~uint64_t(kPage - 1)) + kPage);
-                    window.resize(size_t(next - p));
-                    if ( shadow.read(p, window.size(), window.data(), read_at) )
-                        strings.inspect(p, window, step);
+                    window = finder.window(p, size_t(next - p), step);
+                    if ( shadow.read(p, size_t(next - p), window, read_at) )
+                        finder.keep();
+                    else
+                        finder.drop();
                     p = next;
                 }
             }
@@ -597,6 +787,7 @@ namespace idattd::sogen
             }
         }
         flush();
+        finder.finish();
         buffers.finish();
         if ( strings_truncated != nullptr )
             *strings_truncated = strings.truncated;
