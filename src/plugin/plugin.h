@@ -39,6 +39,14 @@ namespace idattd
         ssize_t idaapi on_event(ssize_t code, va_list va) override;
     };
 
+    // HT_VIEW notifications: a disassembly view moved, so the code it now
+    // shows is checked against this position's bytes (relayout_shown_code).
+    struct ViewEventListener : public event_listener_t
+    {
+        Plugin *p = nullptr;
+        ssize_t idaapi on_event(ssize_t code, va_list va) override;
+    };
+
     // The plugmod_t returned from init(), and the HT_IDD listener for every
     // debugger (ev_*) notification of the plugin's debugger_t.
     class Plugin : public plugmod_t, public event_listener_t
@@ -187,6 +195,7 @@ namespace idattd
         DbgEventListener m_dbgEvents;
         UiEventListener  m_uiEvents;
         IdbEventListener m_idbEvents;
+        ViewEventListener m_viewEvents;
 
         // What every TTD handler reaches the plugin's state through, bound once.
         ActionContext m_ctx;
@@ -330,6 +339,23 @@ namespace idattd
         static int idaapi switch_cb(void *ud);
         OneShotTimer    m_pdbTimer;          // applies downloaded PDBs while paused
         OneShotTimer    m_keptTimer;         // restores kept work (schedule_kept_restore)
+    public:
+        // Code the open views show whose bytes changed since IDA laid it out
+        // (a travel across a write to code), laid out again: around each
+        // disassembly view's place and over each pseudocode view's
+        // function. True when anything changed.
+        bool            relayout_shown_code();
+        // A disassembly view moved: check what it shows once IDA is done
+        // moving it (from a timer; the notification is no place to change
+        // the database).
+        void            view_moved();
+    private:
+        OneShotTimer    m_viewCheckTimer;
+        static int idaapi view_check_cb(void *ud);
+        // What the last check covered, and for which stop: moving within it
+        // finds nothing new.
+        uint64          m_viewCheckSerial = UINT64_MAX;
+        std::vector<std::pair<ea_t, ea_t>> m_viewChecked;
         ea_t            m_autoCoverFunc  = BADADDR;   // function the timer will sweep
         std::set<ea_t>  m_autoCoverDeclined;
         bool            m_haveDecompiler = false;

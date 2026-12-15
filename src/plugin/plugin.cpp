@@ -111,6 +111,7 @@ namespace idattd
         m_dbgEvents.p = this;
         m_uiEvents.p  = this;
         m_idbEvents.p = this;
+        m_viewEvents.p = this;
 
         // One context for every TTD handler.
         m_ctx.mgr    = &m_mgr;
@@ -131,6 +132,7 @@ namespace idattd
         hook_event_listener(HT_DBG, &m_dbgEvents);
         hook_event_listener(HT_UI,  &m_uiEvents);
         hook_event_listener(HT_IDB, &m_idbEvents);
+        hook_event_listener(HT_VIEW, &m_viewEvents);
     }
 
     // PDBs are downloaded and read in the background; their names are applied
@@ -166,7 +168,9 @@ namespace idattd
         m_switchTimer.cancel();
         m_pdbTimer.cancel();
         m_keptTimer.cancel();
+        m_viewCheckTimer.cancel();
         set_function_edit_hook(nullptr);
+        unhook_event_listener(HT_VIEW, &m_viewEvents);
         unhook_event_listener(HT_IDB, &m_idbEvents);
         unhook_event_listener(HT_UI,  &m_uiEvents);
         unhook_event_listener(HT_DBG, &m_dbgEvents);

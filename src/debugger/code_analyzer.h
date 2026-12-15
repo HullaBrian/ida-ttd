@@ -60,7 +60,23 @@ namespace idattd
         // runs behind a cancellable wait box and never automatically.
         void analyze_whole_function(ITraceCursor *playhead);
 
+        // Instructions in [lo, hi) that IDA laid out from other bytes than
+        // memory holds at 'playhead''s position, laid out again from the
+        // bytes there. IDA keeps an item's length when its bytes change, so
+        // after a travel across a write to code (a hook put in or taken out,
+        // an unpacker's output) the listing showed the other position's
+        // instructions over this one's bytes. Only where the recording holds
+        // the new bytes at this position: a placeholder zero must not take
+        // the place of good code. True when anything changed.
+        bool relayout_rewritten(ITraceCursor *playhead, ea_t lo, ea_t hi);
+
     private:
+        // From a code head whose bytes no longer decode to its length: the
+        // instructions the bytes hold now, up to where they meet an old head
+        // that still decodes as itself. The end of the span (laid out again
+        // when *done, else left alone: the recording does not hold its bytes
+        // here), or BADADDR when nothing there decodes.
+        ea_t  relayout_span(ITraceCursor *playhead, ea_t start, bool *done);
         // Steps 1-4 above for the function at 'pc'.
         void  analyze_current_function(ITraceCursor *playhead, ea_t pc);
         // Grow a function IDA defined too short to the end its module's

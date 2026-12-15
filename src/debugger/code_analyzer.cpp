@@ -1,5 +1,6 @@
 #include "debugger/code_analyzer.h"
 #include "common/symbols.h"
+#include "core/diag.h"
 
 namespace idattd
 {
@@ -74,6 +75,99 @@ namespace idattd
             int len = create_insn(ip);
             ip += len > 0 ? len : 1;
         }
+    }
+
+    // ---- code rewritten since IDA laid it out ---------------------------------
+
+    static const int  MAX_RELAYOUT_HEADS = 8192;     // heads one check looks at
+    static const ea_t MAX_RELAYOUT_SPAN  = 0x400;    // bytes one rewritten span may run to
+
+    // Whether the code item at 'ea' decodes, from the bytes there now, to
+    // the length IDA gave it.
+    static bool head_still_fits(ea_t ea)
+    {
+        insn_t insn;
+        const int len = decode_insn(&insn, ea);
+        return len > 0 && (asize_t)len == get_item_size(ea);
+    }
+
+    bool CodeAnalyzer::relayout_rewritten(ITraceCursor *playhead, ea_t lo, ea_t hi)
+    {
+        if ( playhead == nullptr || lo >= hi )
+            return false;
+        bool changed = false;
+        ea_t ea = get_item_head(lo);
+        if ( ea == BADADDR || ea > lo )
+            ea = lo;
+        for ( int budget = MAX_RELAYOUT_HEADS; ea < hi && budget > 0; budget-- )
+        {
+            if ( !is_code(get_flags(ea)) )
+            {
+                ea = next_head(ea, hi);
+                if ( ea == BADADDR )
+                    break;
+                continue;
+            }
+            if ( head_still_fits(ea) )
+            {
+                ea = get_item_end(ea);
+                continue;
+            }
+            bool done = false;
+            const ea_t end = relayout_span(playhead, ea, &done);
+            const ea_t item_end = get_item_end(ea);
+            // Past the whole span either way: a span refused for unknown
+            // bytes is refused for each of its items too, and asking again
+            // per item would be a backend read each.
+            ea = end != BADADDR && end > item_end ? end : item_end;
+            if ( done )
+                changed = true;
+        }
+        return changed;
+    }
+
+    ea_t CodeAnalyzer::relayout_span(ITraceCursor *playhead, ea_t start, bool *done)
+    {
+        *done = false;
+        // The instructions the bytes hold now, until a boundary lands on an
+        // old head that still decodes as itself: from there on the old layout
+        // is right. A hook's twelve bytes rejoin the original code a few
+        // instructions on.
+        qvector<ea_t> heads;
+        ea_t n = start;
+        while ( n < start + MAX_RELAYOUT_SPAN )
+        {
+            insn_t insn;
+            const int len = decode_insn(&insn, n);
+            if ( len <= 0 )
+                break;          // what follows does not decode: left as it is
+            heads.push_back(n);
+            n += len;
+            if ( get_item_head(n) == n && is_code(get_flags(n)) && head_still_fits(n) )
+                break;
+        }
+        if ( heads.empty() )
+            return BADADDR;
+        // Only bytes the recording holds here. Elsewhere the reader fills in
+        // the module's file (what IDA's layout came from anyway) or zeros,
+        // and zeros decode as "add [rax], al", which must not replace code.
+        const size_t size = (size_t)(n - start);
+        qvector<uint8_t> bytes;
+        bytes.resize(size);
+        std::vector<uint8_t> known;
+        playhead->read_memory(start, bytes.begin(), size, &known);
+        if ( known.size() < size )
+            return n;
+        for ( size_t i = 0; i < size; i++ )
+            if ( known[i] != ITTD_KNOWN_YES )
+                return n;
+        del_items(start, DELIT_SIMPLE, n - start);
+        for ( ea_t h : heads )
+            create_insn(h);
+        *done = true;
+        diag("rewritten code laid out again: %llX..%llX, %d instruction(s)", (unsigned long long)start,
+             (unsigned long long)n, (int)heads.size());
+        return n;
     }
 
     // FNV-1a of the first 'n' bytes at 'ea' (at most 64). Zero when they

@@ -194,6 +194,18 @@ namespace idattd
         return 0;
     }
 
+    // HT_VIEW: a disassembly view moved (scrolled, jumped, followed a
+    // reference) while a session is stopped.
+    ssize_t idaapi ViewEventListener::on_event(ssize_t code, va_list va)
+    {
+        if ( code != view_loc_changed )
+            return 0;
+        TWidget *view = va_arg(va, TWidget *);
+        if ( view != nullptr && get_widget_type(view) == BWN_DISASM )
+            p->view_moved();
+        return 0;
+    }
+
     // HT_IDB: names changed (e.g. IDA applied a downloaded PDB); refresh the
     // call stack so frames pick them up.
     ssize_t idaapi IdbEventListener::on_event(ssize_t code, va_list va)

@@ -154,6 +154,19 @@ namespace idattd
         // The instruction the cursor stands on. Bookmarks record it so the list
         // shows where each mark is without seeking to every row.
         ea_t                       current_pc_ea() const;
+        // Lay out again the code in [lo, hi) whose bytes changed since IDA
+        // laid it out (CodeAnalyzer::relayout_rewritten). For the views:
+        // the stop checks around the instruction pointer itself. True when
+        // anything changed.
+        bool                       relayout_rewritten(ea_t lo, ea_t hi);
+        // Whether the last stop laid code out again (and so pseudocode built
+        // from the old layout is stale); cleared by asking.
+        bool                       take_code_relaid()
+        {
+            const bool r = m_codeRelaid;
+            m_codeRelaid = false;
+            return r;
+        }
 
         // Re-read [lo, hi) from the recording and re-analyze it.
         //
@@ -284,6 +297,7 @@ namespace idattd
         ModuleRegistry    m_modules;
         MemoryReader      m_memory;
         CodeAnalyzer      m_code;
+        bool              m_codeRelaid = false;     // take_code_relaid()
         SegmentLayout     m_layout;
         KeptFunctions     m_kept;
 

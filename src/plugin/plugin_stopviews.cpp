@@ -145,6 +145,74 @@ namespace idattd
         m_settledResume = m_mgr.resume_serial();
     }
 
+    // How much of a disassembly view is checked: about a screen either side
+    // of its place, which may be any line of the screen. A pseudocode view's
+    // whole function, up to a size.
+    static const ea_t    VIEW_CHECK_BEFORE   = 0x300;
+    static const ea_t    VIEW_CHECK_AFTER    = 0x600;
+    static const asize_t MAX_FUNC_CHECK_SIZE = 0x4000;
+
+    bool Plugin::relayout_shown_code()
+    {
+        if ( !m_mgr.is_active() || get_process_state() != DSTATE_SUSP )
+            return false;
+        // Ranges already checked since the last movement: scrolling back and
+        // forth in a view checks nothing twice.
+        if ( m_viewCheckSerial != m_mgr.resume_serial() )
+        {
+            m_viewChecked.clear();
+            m_viewCheckSerial = m_mgr.resume_serial();
+        }
+        auto check = [this](ea_t lo, ea_t hi) -> bool
+        {
+            for ( const auto &[a, b] : m_viewChecked )
+                if ( a <= lo && hi <= b )
+                    return false;
+            if ( m_viewChecked.size() >= 64 )
+                m_viewChecked.erase(m_viewChecked.begin());
+            m_viewChecked.emplace_back(lo, hi);
+            return m_mgr.relayout_rewritten(lo, hi);
+        };
+        bool changed = false;
+        std::vector<TWidget *> views;
+        list_disasm_views(views);
+        for ( TWidget *w : views )
+        {
+            const place_t *pl = get_custom_viewer_place(w, false, nullptr, nullptr);
+            const ea_t ea = pl != nullptr ? pl->toea() : BADADDR;
+            if ( ea == BADADDR )
+                continue;
+            if ( check(ea > VIEW_CHECK_BEFORE ? ea - VIEW_CHECK_BEFORE : 0, ea + VIEW_CHECK_AFTER) )
+                changed = true;
+        }
+        list_pseudocode_views(views);
+        for ( TWidget *w : views )
+        {
+            const ea_t entry = pseudocode_function(w);
+            func_entry_info_t fi;
+            if ( entry != BADADDR && get_func_entry_info(&fi, entry)
+              && fi.end_ea - fi.start_ea <= MAX_FUNC_CHECK_SIZE && check(fi.start_ea, fi.end_ea) )
+                changed = true;
+        }
+        if ( changed )
+            refresh_idaview_anyway();
+        return changed;
+    }
+
+    void Plugin::view_moved()
+    {
+        if ( m_mgr.is_active() && get_process_state() == DSTATE_SUSP )
+            m_viewCheckTimer.arm(DEFER_MS, view_check_cb, this);
+    }
+
+    int idaapi Plugin::view_check_cb(void *ud)
+    {
+        Plugin *p = static_cast<Plugin *>(ud);
+        if ( p->relayout_shown_code() )
+            redecompile_pseudocode_views();
+        return -1;  // one-shot
+    }
+
     int idaapi Plugin::refocus_cb(void *ud)
     {
         static_cast<Plugin *>(ud)->do_after_stop();
@@ -176,9 +244,18 @@ namespace idattd
         // rather than inside IDA's stop notification.
         if ( m_mgr.is_active() )
             coverage_settle_recording_change();
+        // Code rewritten between the two positions, laid out again where
+        // the stop or a view shows it; pseudocode decompiled from the old
+        // layout is stale then too.
+        bool relaid = false;
+        if ( m_mgr.is_active() )
+        {
+            relaid = m_mgr.take_code_relaid();
+            relaid = relayout_shown_code() || relaid;
+        }
         // The stop may have shown a function painted since its pseudocode
         // was last printed. After a layout change, decompiled afresh.
-        if ( m_layoutChanged )
+        if ( m_layoutChanged || relaid )
             redecompile_pseudocode_views();
         else
             refresh_pseudocode_views();

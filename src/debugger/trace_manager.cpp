@@ -833,6 +833,15 @@ namespace idattd
         // backend for queries of its own, and a backend runs one at a time.
         // Such a stop is where the cursor already was, so the code there
         // was laid out at the previous stop.
+        // Before the layout, so it works from the instructions the bytes
+        // here hold: a travel across a write to code left the other
+        // position's instructions over them.
+        {
+            DiagTimer t("stop: rewritten code");
+            const ea_t pc = program_counter();
+            if ( pc != BADADDR && relayout_rewritten(pc > 0x200 ? pc - 0x200 : 0, pc + 0x400) )
+                m_codeRelaid = true;
+        }
         if ( !query_in_progress() )
         {
             DiagTimer t("stop: code layout");
@@ -872,6 +881,32 @@ namespace idattd
         // IDA's views now show this position's memory.
         m_shownAt       = m_cursor->position();
         m_shownCaptured = false;
+    }
+
+    bool TraceManager::relayout_rewritten(ea_t lo, ea_t hi)
+    {
+        if ( !m_cursor )
+            return false;
+        // A segment at a time: the range around the instruction pointer can
+        // begin in the segment before, or run into the next.
+        bool changed = false;
+        for ( ea_t ea = lo; ea < hi; )
+        {
+            segment_info_t seg;
+            if ( !get_segment_info(&seg, ea) )
+            {
+                const ea_t next = get_next_segment_ea(ea);
+                if ( next == BADADDR || next <= ea || next >= hi )
+                    break;
+                ea = next;
+                continue;
+            }
+            const ea_t end = seg.end_ea < hi ? seg.end_ea : hi;
+            if ( m_code.relayout_rewritten(m_cursor.get(), ea, end) )
+                changed = true;
+            ea = end;
+        }
+        return changed;
     }
 
     void TraceManager::capture_kept_now()
