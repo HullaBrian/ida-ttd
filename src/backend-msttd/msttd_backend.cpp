@@ -358,8 +358,8 @@ namespace idattd
         // a syscall's position is reported from after the transition. So the
         // positions are shared between cursors (msttd_parallel). Each worker
         // writes only its own reads' bytes.
-        const bool complete = msttd_parallel(runs, 8, progress,
-            [&](size_t begin, size_t end, std::atomic<size_t> &done, const std::atomic<bool> &stop)
+        const bool complete = msttd_parallel(runs, 2, progress,
+            [&](const ParallelNext &next, std::atomic<size_t> &done, const std::atomic<bool> &stop)
         {
             UniqueCursor exec = new_engine_cursor();
             if ( !exec )
@@ -369,18 +369,22 @@ namespace idattd
             // itself rather than through a second cursor.
             MsTtdCursor c(this, std::move(exec), UniqueCursor{});
             std::vector<uint8_t> k;
-            for ( size_t run = begin; run < end && !stop.load(); run++, done++ )
+            size_t begin = 0, end = 0;
+            while ( !stop.load() && next(&begin, &end) )
             {
-                if ( !c.seek(reads[order[starts[run]]].pos) )
-                    continue;
-                for ( size_t j = starts[run]; j < starts[run + 1]; j++ )
+                for ( size_t run = begin; run < end && !stop.load(); run++, done++ )
                 {
-                    const MemAt &m = reads[order[j]];
-                    if ( m.size == 0 )
+                    if ( !c.seek(reads[order[starts[run]]].pos) )
                         continue;
-                    c.read_memory(m.addr, data->data() + m.offset, m.size, &k);
-                    for ( size_t b = 0; b < m.size && b < k.size(); b++ )
-                        (*known)[m.offset + b] = k[b];
+                    for ( size_t j = starts[run]; j < starts[run + 1]; j++ )
+                    {
+                        const MemAt &m = reads[order[j]];
+                        if ( m.size == 0 )
+                            continue;
+                        c.read_memory(m.addr, data->data() + m.offset, m.size, &k);
+                        for ( size_t b = 0; b < m.size && b < k.size(); b++ )
+                            (*known)[m.offset + b] = k[b];
+                    }
                 }
             }
         });
@@ -404,8 +408,8 @@ namespace idattd
         r.ran = true;
         if ( at.empty() )
             return r;
-        const bool complete = msttd_parallel(at.size(), 8, progress,
-            [&](size_t begin, size_t end, std::atomic<size_t> &done, const std::atomic<bool> &stop)
+        const bool complete = msttd_parallel(at.size(), 2, progress,
+            [&](const ParallelNext &next, std::atomic<size_t> &done, const std::atomic<bool> &stop)
         {
             UniqueCursor exec = new_engine_cursor();
             if ( !exec )
@@ -466,15 +470,19 @@ namespace idattd
                 }
                 return n;
             };
-            for ( size_t i = begin; i < end && !stop.load(); i++, done++ )
+            size_t begin = 0, end = 0;
+            while ( !stop.load() && next(&begin, &end) )
             {
-                blocks.clear();
-                if ( !c.seek(at[i]) )
-                    continue;
-                fn(i, 0, read);
-                blocks.clear();
-                if ( after != nullptr && i < after->size() && (*after)[i].is_valid() && c.seek((*after)[i]) )
-                    fn(i, 1, read);
+                for ( size_t i = begin; i < end && !stop.load(); i++, done++ )
+                {
+                    blocks.clear();
+                    if ( !c.seek(at[i]) )
+                        continue;
+                    fn(i, 0, read);
+                    blocks.clear();
+                    if ( after != nullptr && i < after->size() && (*after)[i].is_valid() && c.seek((*after)[i]) )
+                        fn(i, 1, read);
+                }
             }
         });
         r.cancelled = !complete;
@@ -1205,6 +1213,7 @@ namespace idattd
         // "Go to position" and the timeline both land here, and a user can
         // type a position past the end of the recording.
         clamp_to_trace();
+        m_execPlain = true;
         return true;
     }
 
@@ -1290,9 +1299,11 @@ namespace idattd
             return 0;
 
         // The read cursor is parked at the playhead, re-seeking only when the
-        // position actually changed.
-        ICursorView *mc = m_read ? m_read.get() : m_exec.get();
-        if ( m_read )
+        // position actually changed; a playhead that only seeked serves the
+        // reads itself.
+        const bool via_read = m_read && !m_execPlain;
+        ICursorView *mc = via_read ? m_read.get() : m_exec.get();
+        if ( via_read )
         {
             TtdPosition cur = m_exec->GetPosition();
             if ( !m_readPosValid || cur.Sequence != m_readPos.Sequence || cur.Steps != m_readPos.Steps )
@@ -1470,50 +1481,134 @@ namespace idattd
         reg.data.assign((size_t)(hi - lo), 0);
         reg.known.assign((size_t)(hi - lo), false);
 
-        size_t hits = 0;
-        // On each recorded write touching [lo, hi), copy the just-written bytes
-        // (read thread-locally from the writing thread, which has them). The
-        // replay is sequential, so the last write before 'target' wins.
-        // Returning false keeps the replay going.
-        auto on_write = [&](ICursorView::MemoryWatchpointResult const &wp,
-                            IThreadView const *t) noexcept -> bool
+        // On each recorded write touching [lo, hi), the just-written bytes
+        // (read thread-locally from the writing thread, which has them), and
+        // the last write before 'target' wins. The replay is parallel (a
+        // whole recording up to the playhead, behind a wait box with no
+        // Cancel), so each engine thread keeps its writes with their bytes,
+        // and they are applied below in the recording's order. That order
+        // is the positions': even a sequential replay calls back for one
+        // thread's segments ahead of another thread's earlier ones. Past
+        // kMaxKept bytes kept (a buffer rewritten in a loop), a sequential
+        // replay writes them straight in instead.
+        static const uint64_t kMaxKept = 256ull << 20;
+        struct Write
         {
-            uint64_t a  = (uint64_t)wp.Address;
-            uint64_t e  = a + wp.Size;
-            uint64_t s  = a > (uint64_t)lo ? a : (uint64_t)lo;
-            uint64_t en = e < (uint64_t)hi ? e : (uint64_t)hi;
-            if ( s >= en )
-                return false;
-            uint8_t  buf[512];
-            uint64_t off = s;
-            while ( off < en )
-            {
-                size_t chunk = (size_t)((en - off) < sizeof(buf) ? (en - off) : sizeof(buf));
-                MemoryBuffer mb = t->QueryMemoryBuffer(GuestAddress{ off }, BufferView{ buf, chunk });
-                size_t got = std::min<size_t>(mb.Memory.Size, chunk);
-                if ( got == 0 )
-                    break;
-                for ( size_t i = 0; i < got; i++ )
-                {
-                    reg.data[(size_t)(off - lo) + i]  = buf[i];
-                    reg.known[(size_t)(off - lo) + i] = true;
-                }
-                off += got;
-            }
-            hits++;
-            return false;
+            TtdPosition pos;
+            uint64_t    at;
+            size_t      len;
+            size_t      data;       // in its shard's 'bytes'
         };
-
-        MemoryWatchpointData wp{};
-        wp.Address    = GuestAddress{ (uint64_t)lo };
-        wp.Size       = (uint64_t)(hi - lo);
-        wp.AccessMask = DataAccessMask::Write;
+        struct Shard
         {
-            ArmedSweep arm(cur.get(), ReplayFlags::ReplaySegmentsSequentially, EventMask::MemoryWatchpoint);
+            std::vector<Write>   writes;
+            std::vector<uint8_t> bytes;
+        };
+        PerThread<Shard>      shards;
+        std::atomic<uint64_t> kept{ 0 };
+        std::atomic<bool>     overflow{ false };
+        size_t hits = 0;
+        auto replay = [&](bool sequential)
+        {
+            // Returning false keeps the replay going.
+            auto on_write = [&](ICursorView::MemoryWatchpointResult const &wp,
+                                IThreadView const *t) noexcept -> bool
+            {
+                uint64_t a  = (uint64_t)wp.Address;
+                uint64_t e  = a + wp.Size;
+                uint64_t s  = a > (uint64_t)lo ? a : (uint64_t)lo;
+                uint64_t en = e < (uint64_t)hi ? e : (uint64_t)hi;
+                if ( s >= en )
+                    return false;
+                try
+                {
+                    Shard *sh = nullptr;
+                    if ( !sequential )
+                    {
+                        if ( overflow.load(std::memory_order_relaxed)
+                          || kept.fetch_add(en - s, std::memory_order_relaxed) + (en - s) > kMaxKept )
+                        {
+                            overflow.store(true, std::memory_order_relaxed);
+                            return false;
+                        }
+                        sh = &shards.local();
+                        sh->writes.push_back(Write{ t->GetPosition(), s, 0, sh->bytes.size() });
+                    }
+                    uint8_t  buf[512];
+                    uint64_t off = s;
+                    while ( off < en )
+                    {
+                        size_t chunk = (size_t)((en - off) < sizeof(buf) ? (en - off) : sizeof(buf));
+                        MemoryBuffer mb = t->QueryMemoryBuffer(GuestAddress{ off }, BufferView{ buf, chunk });
+                        size_t got = std::min<size_t>(mb.Memory.Size, chunk);
+                        if ( got == 0 )
+                            break;
+                        if ( sh != nullptr )
+                        {
+                            sh->bytes.insert(sh->bytes.end(), buf, buf + got);
+                            sh->writes.back().len += got;
+                        }
+                        else
+                        {
+                            for ( size_t i = 0; i < got; i++ )
+                            {
+                                reg.data[(size_t)(off - lo) + i]  = buf[i];
+                                reg.known[(size_t)(off - lo) + i] = true;
+                            }
+                        }
+                        off += got;
+                    }
+                    if ( sh == nullptr )
+                        hits++;
+                }
+                catch ( ... )
+                {
+                    overflow.store(true, std::memory_order_relaxed);
+                }
+                return false;
+            };
+            MemoryWatchpointData wp{};
+            wp.Address    = GuestAddress{ (uint64_t)lo };
+            wp.Size       = (uint64_t)(hi - lo);
+            wp.AccessMask = DataAccessMask::Write;
+            ArmedSweep arm(cur.get(), sequential ? kSequentialSweep : kParallelSweep, EventMask::MemoryWatchpoint);
             arm.watch(wp);
             arm.on_watchpoint(on_write);
             cur->SetPosition(TtdPosition::Min);
             cur->ReplayForward(target);
+        };
+        replay(false);
+        if ( overflow.load() )
+        {
+            shards.each([](Shard &sh) { Shard().writes.swap(sh.writes); std::vector<uint8_t>().swap(sh.bytes); });
+            msttd_log("[ida-ttd] reconstructing 0x%llX-0x%llX: over %llu MiB written; replaying in order.\n",
+                      (uint64_t)lo, (uint64_t)hi, (unsigned long long)(kMaxKept >> 20));
+            replay(true);
+        }
+        else
+        {
+            // Each shard's writes are in its own order; a stable sort keeps
+            // that for writes at one position, which are one thread's.
+            std::vector<std::pair<const Write *, const Shard *>> all;
+            shards.each([&all](Shard &sh)
+            {
+                for ( const Write &w : sh.writes )
+                    all.emplace_back(&w, &sh);
+            });
+            std::stable_sort(all.begin(), all.end(), [](const auto &a, const auto &b)
+            {
+                return a.first->pos < b.first->pos;
+            });
+            for ( const auto &[w, sh] : all )
+            {
+                const size_t at = (size_t)(w->at - (uint64_t)lo);
+                for ( size_t i = 0; i < w->len; i++ )
+                {
+                    reg.data[at + i]  = sh->bytes[w->data + i];
+                    reg.known[at + i] = true;
+                }
+            }
+            hits = all.size();
         }
 
         size_t nknown = 0;

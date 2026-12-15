@@ -4,22 +4,242 @@
 #include "core/backend.h"
 
 #include <condition_variable>
+#include <memory>
+#include <thread>
 
 namespace idattd
 {
+    // How a sweep's segments are replayed, beside the filtering flag.
+    //
+    // Sequential: one segment at a time, so the callbacks never run at once
+    // and each thread's events come in that thread's order. Whatever
+    // carries a thread's state from one event to the next (its open calls)
+    // needs it. Across threads the order is nearly but not quite the
+    // positions' (measured 2026-12-15: 12 of 1,212,958 writes in
+    // test-sample.run came after a later position of another thread), so
+    // "the latest of all threads" is decided by position, not by arrival.
+    //
+    // Parallel: the engine's default, segments on as many threads as it
+    // likes, so the callbacks run concurrently and out of order. Measured
+    // 2026-12-15 on 24 hardware threads, whole-recording sweeps ran 3 to 6
+    // times faster (wmplayer01.run, 528 MB: call/return 13.2 s -> 3.2 s, a
+    // write watchpoint over user space 19.8 s -> 4.9 s, an execute
+    // watchpoint over ntdll 13.2 s -> 2.3 s). For a callback whose answer
+    // does not depend on order: a set, counts, or events sorted afterwards,
+    // kept per engine thread (PerThread) and merged after the replay.
+    constexpr TTD::Replay::ReplayFlags kSequentialSweep = TTD::Replay::ReplayFlags::ReplaySegmentsSequentially;
+    constexpr TTD::Replay::ReplayFlags kParallelSweep   = TTD::Replay::ReplayFlags::None;
+
     // Replay a Microsoft recording from 'first' to 'last' on 'cursor' for a
     // query, with progress and Cancel through 'progress' (nothing of IDA's).
     //
     // The caller owns the cursor and what the sweep looks for (watchpoints,
-    // event mask, callbacks), set before and detached after. This adds what
-    // every sweep needs: sequential replay (callbacks write unsynchronized
-    // state, and the engine's default dispatches them from several threads),
-    // a worker thread, the percentage, and InterruptReplay on Cancel.
+    // event mask, callbacks, and the replay flags, kSequentialSweep or
+    // kParallelSweep), set before and detached after. This adds what every
+    // sweep needs: a worker thread, the percentage, and InterruptReplay on
+    // Cancel.
     //
     // The progress callback is installed here; the caller must not set one.
     // Returns true when the replay ran to the end, false when it was stopped.
     bool msttd_sweep(TTD::Replay::ICursorView *cursor, TTD::Replay::Position first,
                      TTD::Replay::Position last, ProgressSink *progress);
+
+    // One T for each thread that calls local(): the state a parallel sweep's
+    // callback keeps, so the engine's threads never share it and need no
+    // lock per event. After the replay, each() visits all of them, for the
+    // caller to merge. local() takes a lock only the first time a thread
+    // asks (and when the thread last asked another PerThread of the same
+    // type), and may throw (bad_alloc), which a noexcept callback catches.
+    template <typename T>
+    class PerThread
+    {
+    public:
+        PerThread() : m_id(next_id()) {}
+        PerThread(const PerThread &) = delete;
+        PerThread &operator=(const PerThread &) = delete;
+
+        T &local()
+        {
+            Slot &s = slot();
+            if ( s.owner == m_id )
+                return *static_cast<T *>(s.p);
+            const std::thread::id me = std::this_thread::get_id();
+            std::lock_guard<std::mutex> lock(m_mu);
+            T *mine = nullptr;
+            for ( auto &e : m_all )
+                if ( e.first == me )
+                    mine = e.second.get();
+            if ( mine == nullptr )
+            {
+                m_all.emplace_back(me, std::make_unique<T>());
+                mine = m_all.back().second.get();
+            }
+            s.owner = m_id;
+            s.p     = mine;
+            return *mine;
+        }
+
+        // Only once the replay is over: no callback may still be running.
+        template <typename F> void each(F &&f)
+        {
+            for ( auto &e : m_all )
+                f(*e.second);
+        }
+
+    private:
+        // The last PerThread<T> this thread used. Ids are never reused, so a
+        // slot left by an object that has since died never matches another.
+        struct Slot
+        {
+            uint64_t owner = 0;
+            void    *p     = nullptr;
+        };
+        static Slot &slot()
+        {
+            thread_local Slot s;
+            return s;
+        }
+        static uint64_t next_id()
+        {
+            static std::atomic<uint64_t> n{ 0 };
+            return ++n;
+        }
+
+        const uint64_t m_id;
+        std::mutex     m_mu;
+        std::vector<std::pair<std::thread::id, std::unique_ptr<T>>> m_all;
+    };
+
+    // A progress sink that also stops the sweep once 'stop' is set: how a
+    // parallel sweep that gathered more than it may keep ends early. Whether
+    // the user cancelled is still the inner sink's to say.
+    class StopFlagProgress : public ProgressSink
+    {
+    public:
+        StopFlagProgress(ProgressSink *to, const std::atomic<bool> &stop) : m_to(to), m_stop(stop) {}
+        void report(uint32_t pct) override
+        {
+            if ( m_to != nullptr )
+                m_to->report(pct);
+        }
+        bool cancelled() override
+        {
+            return m_stop.load(std::memory_order_relaxed) || (m_to != nullptr && m_to->cancelled());
+        }
+    private:
+        ProgressSink            *m_to;
+        const std::atomic<bool> &m_stop;
+    };
+
+    // Events a parallel sweep gathers for a list capped at 'cap', where a
+    // sequential sweep kept the first 'cap' in the recording's order and the
+    // parallel one gets them in any order. It keeps a little more than the
+    // cap (the guard), then says it is full; sweep_earliest() then knows the
+    // earliest 'cap' it holds end at some position, so at least 'cap' events
+    // lie before it, and replays only that far again. The answer is the
+    // sequential sweep's, at a parallel sweep's speed, and a sweep whose
+    // cap is reached early ends early instead of replaying on to the end.
+    template <typename Ev>
+    class EarliestEvents
+    {
+    public:
+        explicit EarliestEvents(size_t cap) : m_guard(cap + std::max<size_t>(cap / 4, 1024)) {}
+
+        // From the callback, on any thread. False once the guard is reached:
+        // the event was not kept, and the sweep is being stopped. May throw.
+        bool add(const Ev &e)
+        {
+            if ( m_full.load(std::memory_order_relaxed) )
+                return false;
+            if ( m_count.fetch_add(1, std::memory_order_relaxed) >= m_guard )
+            {
+                m_full.store(true, std::memory_order_relaxed);
+                return false;
+            }
+            m_shards.local().push_back(e);
+            return true;
+        }
+        bool full() const { return m_full.load(std::memory_order_relaxed); }
+        const std::atomic<bool> &full_flag() const { return m_full; }
+
+        // After the sweep: everything kept, in no particular order.
+        std::vector<Ev> take()
+        {
+            std::vector<Ev> all;
+            size_t n = 0;
+            m_shards.each([&n](std::vector<Ev> &v) { n += v.size(); });
+            all.reserve(n);
+            m_shards.each([&all](std::vector<Ev> &v)
+            {
+                all.insert(all.end(), v.begin(), v.end());
+                std::vector<Ev>().swap(v);
+            });
+            return all;
+        }
+
+    private:
+        const size_t              m_guard;
+        std::atomic<size_t>       m_count{ 0 };
+        std::atomic<bool>         m_full{ false };
+        PerThread<std::vector<Ev>> m_shards;
+    };
+
+    // Up to 'cap' events from [first, last), the earliest ones, gathered by
+    // parallel sweeps. 'sweep(first, last, events, progress)' arms a cursor
+    // with a callback that hands each event to 'events.add' and replays
+    // [first, last) through msttd_sweep with 'progress'; it returns whether
+    // the replay ran to the end. 'pos_of(ev)' is an event's TTD position.
+    // '*out' gets the events sorted by position; '*capped' says the cap cut
+    // the list. Returns false when cancelled, or when a sweep could not run
+    // (then '*out' holds what was gathered).
+    template <typename Ev, typename PosOf, typename Sweep>
+    bool sweep_earliest(TTD::Replay::Position first, TTD::Replay::Position last, size_t cap,
+                        PosOf pos_of, Sweep sweep, ProgressSink *progress,
+                        std::vector<Ev> *out, bool *capped)
+    {
+        using TTD::Replay::Position;
+        auto earlier = [&pos_of](const Ev &a, const Ev &b) { return pos_of(a) < pos_of(b); };
+        *capped = false;
+        for ( ;; )
+        {
+            EarliestEvents<Ev> events(cap);
+            StopFlagProgress sink(progress, events.full_flag());
+            const bool complete = sweep(first, last, events, &sink);
+            std::vector<Ev> got = events.take();
+            if ( !events.full() || got.size() < cap )
+            {
+                std::stable_sort(got.begin(), got.end(), earlier);
+                if ( got.size() > cap )
+                {
+                    got.resize(cap);
+                    *capped = true;
+                }
+                *out = std::move(got);
+                return complete;
+            }
+            if ( progress != nullptr && progress->cancelled() )
+            {
+                *out = std::move(got);
+                return false;
+            }
+            // Full: the 'cap' earliest gathered end at 'cut', so at least
+            // 'cap' events lie in [first, cut], and none after it is kept.
+            std::nth_element(got.begin(), got.begin() + (ptrdiff_t)(cap - 1), got.end(), earlier);
+            Position next = pos_of(got[cap - 1]);
+            next.Steps = (TTD::Replay::StepCount)((uint64_t)next.Steps + 1);
+            *capped = true;
+            if ( !(next < last) )
+            {
+                // Over 'cap / 4' events at one position: no shorter stretch
+                // to replay. What was gathered is the answer.
+                std::stable_sort(got.begin(), got.end(), earlier);
+                got.resize(cap);
+                *out = std::move(got);
+                return true;
+            }
+            last = next;
+        }
+    }
 
     // What one replay arms on a cursor (its flags, event mask, watchpoints
     // and callbacks). The watchpoints and callbacks are taken off again, and
@@ -147,18 +367,24 @@ namespace idattd
     };
 
     // Independent work on 'items' things that each need the engine at a
-    // position of their own (a seek costs about 15 ms however near, so a
+    // position of their own (a seek costs about 17 ms however near, so a
     // query that visits thousands of positions spends minutes seeking). The
     // engine serves separate cursors concurrently, so the items are shared
-    // out in contiguous stretches between worker threads, each making its
-    // own cursors: work(begin, end, done, stop) does [begin, end), adds one
-    // to 'done' per item and returns early once 'stop' is set. At least
-    // 'min_per_worker' items a worker, since a cursor costs something to
-    // make. Progress and Cancel through 'progress' from the calling thread.
-    // An exception from 'work' ends that worker only, and is how a worker
-    // that cannot start (no engine cursor) says so. Returns false when
-    // cancelled, or when a worker threw (its items were not done).
-    using ParallelWork = std::function<void(size_t begin, size_t end, std::atomic<size_t> &done,
+    // out between worker threads, each making its own cursors once:
+    // work(next, done, stop) takes contiguous stretches with next(&begin,
+    // &end) until it returns false, does each, adds one to 'done' per item
+    // and returns early once 'stop' is set. Stretches are handed out as
+    // workers ask, a few per worker, so one that meets slow seeks does not
+    // hold up the rest, and neighbors (callers sort by position) still
+    // share a cursor. At least 'min_per_worker' items a worker: a cursor is
+    // free to make, but its first seek costs about 6 ms more than one near
+    // where it already is (measured 2026-12-15). Progress and Cancel
+    // through 'progress' from the calling thread. An exception from 'work'
+    // ends that worker only, and is how a worker that cannot start (no
+    // engine cursor) says so. Returns false when cancelled, or when a worker
+    // threw (its items were not done).
+    using ParallelNext = std::function<bool(size_t *begin, size_t *end)>;
+    using ParallelWork = std::function<void(const ParallelNext &next, std::atomic<size_t> &done,
                                             const std::atomic<bool> &stop)>;
     bool msttd_parallel(size_t items, size_t min_per_worker, ProgressSink *progress, const ParallelWork &work);
 

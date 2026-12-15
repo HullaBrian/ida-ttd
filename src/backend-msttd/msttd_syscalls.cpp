@@ -770,17 +770,21 @@ namespace idattd
         {
             return positions[a] < positions[b];
         });
-        const bool complete = msttd_parallel(missing.size(), 16, progress,
-            [&](size_t begin, size_t end, std::atomic<size_t> &done, const std::atomic<bool> &stop)
+        const bool complete = msttd_parallel(missing.size(), 2, progress,
+            [&](const ParallelNext &next, std::atomic<size_t> &done, const std::atomic<bool> &stop)
         {
             UniqueCursor cur = new_engine_cursor();
             if ( !cur )
                 throw std::runtime_error("no engine cursor");   // not done: msttd_parallel says so
-            for ( size_t k = begin; k < end && !stop.load(); k++, done++ )
+            size_t begin = 0, end = 0;
+            while ( !stop.load() && next(&begin, &end) )
             {
-                const size_t i = missing[k];
-                cur->SetPosition(from_core(positions[i]));
-                regs_from_context(cur->GetCrossPlatformContext(), m_info.is64, &(*out)[i]);
+                for ( size_t k = begin; k < end && !stop.load(); k++, done++ )
+                {
+                    const size_t i = missing[k];
+                    cur->SetPosition(from_core(positions[i]));
+                    regs_from_context(cur->GetCrossPlatformContext(), m_info.is64, &(*out)[i]);
+                }
             }
         });
         if ( !complete )

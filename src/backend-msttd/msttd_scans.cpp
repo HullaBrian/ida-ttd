@@ -24,6 +24,8 @@
 #include "backend-msttd/msttd_host.h"
 #include "common/write_scans.h"
 
+#include <unordered_set>
+
 using namespace TTD;
 using namespace TTD::Replay;
 
@@ -204,20 +206,40 @@ namespace idattd
     namespace
     {
         // ---- 1: where the program writes ------------------------------------
+        // In parallel: a union of ranges does not depend on order. Each
+        // engine thread merges its own, and merging those again gives the
+        // same ranges (add_range joins whatever lies within the gap, so the
+        // result is the closure of all the writes, however they arrive).
         // False when stopped.
         bool scan_written(ICursorView *cur, uint64_t space, ProgressSink *progress, Ranges *written, bool *capped)
         {
+            struct Shard
+            {
+                Ranges ranges;
+                // The last range written, which the next write most likely
+                // extends: the map is only searched when it does not.
+                uint64_t lo = 1, hi = 0;
+            };
+            PerThread<Shard> shards;
+            std::atomic<bool> failed{ false };
             auto on_write = [&](ICursorView::MemoryWatchpointResult const &w, IThreadView const *) noexcept -> bool
             {
                 if ( w.AccessType != DataAccessType::Write )
                     return false;
                 try
                 {
-                    add_range(*written, (uint64_t)w.Address, (uint64_t)w.Address + w.Size, 16);
+                    Shard &sh = shards.local();
+                    const uint64_t a = (uint64_t)w.Address, e = a + w.Size;
+                    if ( sh.lo <= a && e <= sh.hi )
+                        return false;
+                    add_range(sh.ranges, a, e, 16);
+                    auto it = std::prev(sh.ranges.upper_bound(a));
+                    sh.lo = it->first;
+                    sh.hi = it->second;
                 }
                 catch ( ... )
                 {
-                    *capped = true;
+                    failed.store(true, std::memory_order_relaxed);
                 }
                 return false;
             };
@@ -225,38 +247,436 @@ namespace idattd
             wp.Address    = GuestAddress{ 0 };
             wp.Size       = space;
             wp.AccessMask = DataAccessMask::Write;
-            ArmedSweep arm(cur, ReplayFlags::ReplaySegmentsSequentially, EventMask::MemoryWatchpoint);
-            arm.watch(wp);
-            arm.on_watchpoint(on_write);
-            return arm.sweep(TtdPosition::Min, TtdPosition::Max, progress);
+            bool complete;
+            {
+                ArmedSweep arm(cur, kParallelSweep, EventMask::MemoryWatchpoint);
+                arm.watch(wp);
+                arm.on_watchpoint(on_write);
+                complete = arm.sweep(TtdPosition::Min, TtdPosition::Max, progress);
+            }
+            if ( failed.load() )
+                *capped = true;
+            try
+            {
+                shards.each([written](Shard &sh)
+                {
+                    for ( const auto &[lo, hi] : sh.ranges )
+                        add_range(*written, lo, hi, 16);
+                    Ranges().swap(sh.ranges);
+                });
+            }
+            catch ( ... )
+            {
+                *capped = true;
+            }
+            return complete;
+        }
+
+        // ---- 2a: what ran of what was written -------------------------------
+        //
+        // The replay in order (2) needs few of the executions it is given.
+        // Once an instruction's bytes have run, the buffer scan has marked
+        // them and the self-modifying hit is made; later executions change
+        // neither, only the hit's count, until a write to those bytes makes
+        // the next execution matter again. A recording that relocated or
+        // unpacked code runs it over and over (measured: 926,685,430
+        // executions in written memory in wmplayer01.run, which the replay
+        // in order, one callback each, took over an hour on), so:
+        //
+        //   - a replay in parallel, watching execution only, gives each
+        //     address its instruction's length, first execution and count;
+        //   - a second, watching writes to those instructions' bytes only,
+        //     says which were written before they first ran, and which again
+        //     after;
+        //   - those written again after (and any run with two lengths) are
+        //     watched for execution in the replay in order, as before; for
+        //     the rest only the first execution matters, and it is handed to
+        //     that replay at its position (WriteReplay::inject), the count
+        //     after it.
+        //
+        // An address none of whose bytes was ever written (code beside a
+        // write, in a range merged over the gap) is left out: nothing in
+        // either scan changes when it runs.
+        struct ExecPlan
+        {
+            struct First
+            {
+                TtdPosition pos;
+                uint64_t    address = 0;
+                uint32_t    size = 0;
+                uint32_t    utid = 0;       // the thread that ran it there
+                uint64_t    count = 0;      // all its executions: none came before 'pos'
+            };
+            std::vector<First>                         firsts;      // by position
+            std::unordered_set<uint64_t>               replayed;    // watched in the replay in order
+            std::vector<std::pair<uint64_t, uint64_t>> watch;       // their execute watchpoints
+            std::vector<std::pair<uint64_t, uint64_t>> code;        // every executed instruction's bytes
+            size_t                                     executed = 0;
+        };
+
+        const size_t kMaxPlanAddresses = 4000000;      // executed addresses, all threads
+        const size_t kMaxPlanWrites    = 8000000;      // writes to their bytes
+
+        // [lo, hi) ranges, sorted and joined where they touch, then joined
+        // over gaps until at most 'cap' are left. Over-wide is harmless for
+        // their users, which look at what an event hit.
+        std::vector<std::pair<uint64_t, uint64_t>> joined_ranges(std::vector<std::pair<uint64_t, uint64_t>> v,
+                                                                 size_t cap)
+        {
+            std::sort(v.begin(), v.end());
+            for ( uint64_t gap = 0; ; gap = gap == 0 ? 0x10 : gap * 4 )
+            {
+                std::vector<std::pair<uint64_t, uint64_t>> m;
+                for ( const auto &r : v )
+                {
+                    if ( !m.empty() && r.first <= m.back().second + gap )
+                        m.back().second = std::max(m.back().second, r.second);
+                    else
+                        m.push_back(r);
+                }
+                v.swap(m);
+                if ( v.size() <= cap || gap >= (1ull << 40) )
+                    return v;
+            }
+        }
+
+        // Fills 'plan', or leaves *usable false when the plan cannot be made
+        // (too many addresses or writes to hold, no cursor), in which case
+        // the replay in order watches every range for execution, as before.
+        // False when cancelled.
+        bool plan_executions(const MsTtdBackend *backend, const std::vector<std::pair<uint64_t, uint64_t>> &exec,
+                             ProgressSink *progress, ExecPlan *plan, bool *usable)
+        {
+            *usable = false;
+            struct Ran
+            {
+                TtdPosition first = TtdPosition::Max;
+                uint64_t    count = 0;
+                uint32_t    size  = 0;      // the first length seen
+                uint32_t    big   = 0;      // the longest
+                uint32_t    utid  = 0;      // whose was 'first'
+            };
+            using RanMap = std::unordered_map<uint64_t, Ran>;
+            std::atomic<bool>   over{ false };
+            std::atomic<size_t> held{ 0 };
+            auto cancelled = [progress] { return progress != nullptr && progress->cancelled(); };
+            StopFlagProgress stop(progress, over);
+
+            // 1: every execution in the watched ranges, counted.
+            PerThread<RanMap> ran;
+            {
+                auto on_exec = [&](ICursorView::MemoryWatchpointResult const &w, IThreadView const *t) noexcept -> bool
+                {
+                    if ( w.AccessType != DataAccessType::Execute || over.load(std::memory_order_relaxed) )
+                        return false;
+                    try
+                    {
+                        RanMap &m = ran.local();
+                        const uint32_t n = w.Size != 0 ? (uint32_t)w.Size : 1;
+                        auto [it, added] = m.try_emplace((uint64_t)w.Address);
+                        Ran &r = it->second;
+                        if ( added )
+                        {
+                            r.size = n;
+                            if ( held.fetch_add(1, std::memory_order_relaxed) >= kMaxPlanAddresses )
+                                over.store(true, std::memory_order_relaxed);
+                        }
+                        r.big = std::max(r.big, n);
+                        if ( n != r.size )
+                            r.size = 0;     // two lengths: replayed in order
+                        r.count++;
+                        const TtdPosition p = t->GetPosition();
+                        if ( p < r.first )
+                        {
+                            r.first = p;
+                            r.utid  = (uint32_t)t->GetThreadInfo().UniqueId;
+                        }
+                    }
+                    catch ( ... )
+                    {
+                        over.store(true, std::memory_order_relaxed);
+                    }
+                    return false;
+                };
+                UniqueCursor cur = backend->new_engine_cursor();
+                if ( !cur )
+                    return true;
+                ArmedSweep arm(cur.get(), kParallelSweep, EventMask::MemoryWatchpoint);
+                for ( const auto &[lo, hi] : exec )
+                {
+                    MemoryWatchpointData x{};
+                    x.Address    = GuestAddress{ lo };
+                    x.Size       = hi - lo;
+                    x.AccessMask = DataAccessMask::Execute;
+                    arm.watch(x);
+                }
+                arm.on_watchpoint(on_exec);
+                ScaledProgress stage(&stop, 0, 80);
+                if ( !arm.sweep(TtdPosition::Min, TtdPosition::Max, &stage) )
+                    return !cancelled();
+            }
+            if ( over.load() )
+                return true;
+
+            struct Addr
+            {
+                uint64_t a;
+                Ran      r;
+                bool     before = false, after = false;     // written before its first run, at or after it
+            };
+            std::vector<Addr> addrs;
+            addrs.reserve(held.load());
+            ran.each([&addrs](RanMap &m)
+            {
+                for ( const auto &[a, r] : m )
+                    addrs.push_back(Addr{ a, r });
+                RanMap().swap(m);
+            });
+            std::sort(addrs.begin(), addrs.end(), [](const Addr &x, const Addr &y) { return x.a < y.a; });
+            {
+                // The same address from several engine threads, joined.
+                size_t o = 0;
+                for ( size_t i = 0; i < addrs.size(); i++ )
+                {
+                    if ( o != 0 && addrs[o - 1].a == addrs[i].a )
+                    {
+                        Ran &d = addrs[o - 1].r;
+                        const Ran &s = addrs[i].r;
+                        d.count += s.count;
+                        if ( s.first < d.first )
+                        {
+                            d.first = s.first;
+                            d.utid  = s.utid;
+                        }
+                        if ( d.size != s.size )
+                            d.size = 0;
+                        d.big = std::max(d.big, s.big);
+                    }
+                    else
+                    {
+                        addrs[o++] = addrs[i];
+                    }
+                }
+                addrs.resize(o);
+            }
+            plan->executed = addrs.size();
+            {
+                std::vector<std::pair<uint64_t, uint64_t>> spans;
+                spans.reserve(addrs.size());
+                for ( const Addr &x : addrs )
+                    spans.emplace_back(x.a, x.a + x.r.big);
+                plan->code = joined_ranges(std::move(spans), SIZE_MAX);
+            }
+
+            // 2: the writes to those bytes, wherever in the recording.
+            struct Wr
+            {
+                TtdPosition pos;
+                uint64_t    lo, hi;
+            };
+            PerThread<std::vector<Wr>> writes;
+            std::atomic<size_t> nwrites{ 0 };
+            if ( !plan->code.empty() )
+            {
+                const std::vector<std::pair<uint64_t, uint64_t>> &code = plan->code;
+                auto on_write = [&](ICursorView::MemoryWatchpointResult const &w, IThreadView const *t) noexcept -> bool
+                {
+                    if ( w.AccessType != DataAccessType::Write || w.Size == 0 || over.load(std::memory_order_relaxed) )
+                        return false;
+                    const uint64_t lo = (uint64_t)w.Address, hi = lo + (uint64_t)w.Size;
+                    // The watchpoints may be wider than the code (joined
+                    // over gaps): only writes reaching code count.
+                    auto it = std::upper_bound(code.begin(), code.end(), lo,
+                                               [](uint64_t v, const std::pair<uint64_t, uint64_t> &r) { return v < r.first; });
+                    const bool hits = (it != code.begin() && std::prev(it)->second > lo)
+                                   || (it != code.end() && it->first < hi);
+                    if ( !hits )
+                        return false;
+                    try
+                    {
+                        writes.local().push_back(Wr{ t->GetPosition(), lo, hi });
+                        if ( nwrites.fetch_add(1, std::memory_order_relaxed) >= kMaxPlanWrites )
+                            over.store(true, std::memory_order_relaxed);
+                    }
+                    catch ( ... )
+                    {
+                        over.store(true, std::memory_order_relaxed);
+                    }
+                    return false;
+                };
+                UniqueCursor cur = backend->new_engine_cursor();
+                if ( !cur )
+                    return true;
+                ArmedSweep arm(cur.get(), kParallelSweep, EventMask::MemoryWatchpoint);
+                for ( const auto &[lo, hi] : joined_ranges(code, kMaxExecRanges) )
+                {
+                    MemoryWatchpointData x{};
+                    x.Address    = GuestAddress{ lo };
+                    x.Size       = hi - lo;
+                    x.AccessMask = DataAccessMask::Write;
+                    arm.watch(x);
+                }
+                arm.on_watchpoint(on_write);
+                ScaledProgress stage(&stop, 80, 20);
+                if ( !arm.sweep(TtdPosition::Min, TtdPosition::Max, &stage) )
+                    return !cancelled();
+                if ( over.load() )
+                    return true;
+            }
+
+            // Each write against the instructions it reaches. An instruction
+            // is at most 15 bytes, so those start no more than 15 below it.
+            writes.each([&addrs](std::vector<Wr> &v)
+            {
+                for ( const Wr &w : v )
+                {
+                    auto it = std::lower_bound(addrs.begin(), addrs.end(), w.lo > 16 ? w.lo - 16 : 0,
+                                               [](const Addr &x, uint64_t a) { return x.a < a; });
+                    for ( ; it != addrs.end() && it->a < w.hi; ++it )
+                    {
+                        if ( it->a + it->r.big <= w.lo )
+                            continue;
+                        if ( w.pos < it->r.first )
+                            it->before = true;
+                        else
+                            it->after = true;
+                    }
+                }
+                std::vector<Wr>().swap(v);
+            });
+
+            std::vector<std::pair<uint64_t, uint64_t>> watched;
+            for ( const Addr &x : addrs )
+            {
+                if ( !x.before && !x.after )
+                    continue;           // never written: nothing to see
+                if ( x.after || x.r.size == 0 )
+                {
+                    plan->replayed.insert(x.a);
+                    watched.emplace_back(x.a, x.a + x.r.big);
+                    continue;
+                }
+                plan->firsts.push_back(ExecPlan::First{ x.r.first, x.a, x.r.size, x.r.utid, x.r.count });
+            }
+            std::sort(plan->firsts.begin(), plan->firsts.end(),
+                      [](const ExecPlan::First &x, const ExecPlan::First &y) { return x.pos < y.pos; });
+            plan->watch = joined_ranges(std::move(watched), kMaxExecRanges);
+            *usable = true;
+            return true;
         }
 
         // ---- 2: the writes again, and what ran of them ------------------------
         //
         // Each write feeds the buffer scan, the string windows and, when it
-        // lands in code watched for execution, the last-write map; each
-        // execution is matched against that map. The callback is all of it,
-        // on the replay thread.
+        // lands in code that runs, the last-write map; each execution is
+        // matched against that map. The callback is all of it, on the replay
+        // thread. With a plan (2a), only the addresses it replays are
+        // executions here, and the others' first executions are injected
+        // where their callbacks would have come: before the running
+        // thread's first event at or after them. Not before any thread's:
+        // the replay in order keeps each thread's events in order but not
+        // all threads' together (it runs a stretch of one thread, then of
+        // another), so an event of another thread at a later position can
+        // come before the writes the execution depends on (measured on
+        // beacon_x6401.run: 13,237 of its 14,920 hits lost that way).
         class WriteReplay
         {
         public:
-            WriteReplay(const std::vector<std::pair<uint64_t, uint64_t>> &exec, StringScan &strings)
-                : m_exec(exec), m_strings(strings), m_buffers(kNearbyWrites) {}
+            // 'code': the bytes whose writes the last-write map keeps.
+            WriteReplay(const std::vector<std::pair<uint64_t, uint64_t>> &code, StringScan &strings,
+                        const ExecPlan *plan)
+                : m_exec(code), m_strings(strings), m_buffers(kNearbyWrites), m_plan(plan)
+            {
+                // 'firsts' is in position order, so each thread's list is.
+                if ( plan != nullptr )
+                    for ( size_t i = 0; i < plan->firsts.size(); i++ )
+                        m_queues[plan->firsts[i].utid].items.push_back(i);
+            }
 
             bool on_hit(ICursorView::MemoryWatchpointResult const &w, IThreadView const *t) noexcept
             {
                 try
                 {
                     if ( w.AccessType == DataAccessType::Execute )
-                        executed(w, t);
+                    {
+                        const uint64_t a = (uint64_t)w.Address;
+                        if ( m_plan != nullptr && m_plan->replayed.count(a) == 0 )
+                            return false;       // a watchpoint joined over planned code
+                        const TtdPosition pos = t->GetPosition();
+                        inject(t, pos);
+                        executed(a, w.Size != 0 ? (size_t)w.Size : 1, pos);
+                    }
                     else if ( w.AccessType == DataAccessType::Write && w.Size != 0 )
-                        wrote(w, t);
+                    {
+                        const TtdPosition pos = t->GetPosition();
+                        inject(t, pos);
+                        wrote(w, t, pos);
+                    }
                 }
                 catch ( ... )
                 {
                     truncated = true;
                 }
                 return false;
+            }
+
+            // The thread's planned first executions at or before 'pos'. An
+            // instruction runs before its own write lands, so one at the
+            // write's position goes first.
+            void inject(IThreadView const *t, const TtdPosition &pos)
+            {
+                if ( m_queues.empty() )
+                    return;
+                const uint32_t utid = (uint32_t)t->GetThreadInfo().UniqueId;
+                if ( m_lastQueue == nullptr || utid != m_lastQueueUtid )
+                {
+                    auto it = m_queues.find(utid);
+                    if ( it == m_queues.end() )
+                        return;
+                    m_lastQueue     = &it->second;
+                    m_lastQueueUtid = utid;
+                }
+                Queue &q = *m_lastQueue;
+                const std::vector<ExecPlan::First> &f = m_plan->firsts;
+                while ( q.next < q.items.size() && !(pos < f[q.items[q.next]].pos) )
+                {
+                    const ExecPlan::First &e = f[q.items[q.next++]];
+                    executed(e.address, e.size, e.pos);
+                }
+            }
+
+            // At the end of the replay: whatever is left, in position order.
+            void inject_rest()
+            {
+                if ( m_plan == nullptr )
+                    return;
+                std::vector<size_t> left;
+                for ( auto &[utid, q] : m_queues )
+                {
+                    left.insert(left.end(), q.items.begin() + ptrdiff_t(q.next), q.items.end());
+                    q.next = q.items.size();
+                }
+                std::sort(left.begin(), left.end());    // indices into 'firsts', which is by position
+                for ( size_t i : left )
+                {
+                    const ExecPlan::First &e = m_plan->firsts[i];
+                    executed(e.address, e.size, e.pos);
+                }
+            }
+
+            // After the replay: a planned hit's count is every execution
+            // of it, which the plan counted (none came before the one that
+            // made the hit).
+            void planned_counts()
+            {
+                if ( m_plan == nullptr )
+                    return;
+                for ( const ExecPlan::First &e : m_plan->firsts )
+                {
+                    auto hit = m_selfmod.find(e.address);
+                    if ( hit != m_selfmod.end() && hit->second.execute_pos == to_core(e.pos) )
+                        hit->second.executions = e.count;
+                }
             }
 
             // The bursts still open at the end, read where the recording
@@ -345,10 +765,8 @@ namespace idattd
                 return false;
             }
 
-            void executed(ICursorView::MemoryWatchpointResult const &w, IThreadView const *t)
+            void executed(uint64_t a, size_t n, const TtdPosition &pos)
             {
-                const uint64_t a = (uint64_t)w.Address;
-                const size_t n = w.Size != 0 ? (size_t)w.Size : 1;
                 m_buffers.executed(a, n);
                 auto hit = m_selfmod.find(a);
                 if ( hit != m_selfmod.end() )
@@ -373,12 +791,12 @@ namespace idattd
                 h.size        = n;
                 h.write_pos   = to_core(lw->pos);
                 h.write_ip    = (ea_t)lw->ip;
-                h.execute_pos = to_core(t->GetPosition());
+                h.execute_pos = to_core(pos);
                 h.executions  = 1;
                 m_selfmod.emplace(a, h);
             }
 
-            void wrote(ICursorView::MemoryWatchpointResult const &w, IThreadView const *t)
+            void wrote(ICursorView::MemoryWatchpointResult const &w, IThreadView const *t, const TtdPosition &pos)
             {
                 const uint64_t a = (uint64_t)w.Address;
                 const size_t n = (size_t)std::min<uint64_t>(w.Size, 4096);
@@ -392,7 +810,6 @@ namespace idattd
                 }
                 if ( !read(t, a, n, bytes) )
                     return;
-                const TtdPosition pos = t->GetPosition();
                 const uint64_t    ip  = (uint64_t)t->GetProgramCounter();
                 // A string's position is where it is whole: after this write.
                 // The callback's position is the writing instruction's, where
@@ -466,41 +883,95 @@ namespace idattd
             // A write too long for the callback's stack buffer is read into
             // this, which keeps its capacity from one such write to the next.
             std::vector<uint8_t>            m_largeWrite;
+            const ExecPlan                 *m_plan;
+            // Each thread's planned first executions, as indices into the
+            // plan's, and how many are injected.
+            struct Queue
+            {
+                std::vector<size_t> items;
+                size_t              next = 0;
+            };
+            std::map<uint32_t, Queue>       m_queues;
+            Queue                          *m_lastQueue     = nullptr;   // std::map nodes stay put
+            uint32_t                        m_lastQueueUtid = 0;
         };
 
         // ---- 3: the text the modules brought with them ----------------------
         //
         // What was in memory from the start (Sogen scans its initial memory):
         // each image, at its load position. False when cancelled.
-        bool scan_module_strings(ICursorView *cur, const std::vector<ModuleInfo> &mods, StringScan &strings,
-                                 ProgressSink *progress)
+        //
+        // A seek per module (about 17 ms, and 60 modules in a large
+        // recording), so the images are read on worker cursors
+        // (msttd_parallel), some at a time to bound the memory they hold,
+        // and scanned in module order as before.
+        bool scan_module_strings(const MsTtdBackend *backend, const std::vector<ModuleInfo> &mods,
+                                 StringScan &strings, ProgressSink *progress)
         {
-            std::vector<uint8_t> bytes;      // one buffer for every chunk
-            for ( size_t i = 0; i < mods.size(); i++ )
+            const uint64_t chunk = 0x10000;
+            struct Piece
+            {
+                uint64_t             at;        // where bytes[0] is
+                std::vector<uint8_t> bytes;
+            };
+            struct Image
+            {
+                TtdPosition        pos;
+                std::vector<Piece> pieces;
+            };
+            static const uint64_t kBatchBytes = 64ull << 20;
+            for ( size_t first = 0; first < mods.size(); )
             {
                 if ( progress != nullptr )
                 {
                     if ( progress->cancelled() )
                         return false;
-                    progress->report(uint32_t(i * 100 / std::max<size_t>(mods.size(), 1)));
+                    progress->report(uint32_t(first * 100 / std::max<size_t>(mods.size(), 1)));
                 }
-                const ModuleInfo &m = mods[i];
-                cur->SetPosition(from_core(m.loaded));
-                const TtdPosition at = cur->GetPosition();
-                const uint64_t chunk = 0x10000;
-                for ( uint64_t off = 0; off < m.size; off += chunk )
+                size_t last = first + 1;
+                for ( uint64_t sum = mods[first].size; last < mods.size() && sum + mods[last].size <= kBatchBytes; last++ )
+                    sum += mods[last].size;
+
+                std::vector<Image> images(last - first);
+                const bool read = msttd_parallel(last - first, 1, nullptr,
+                    [&](const ParallelNext &next, std::atomic<size_t> &done, const std::atomic<bool> &stop)
                 {
-                    const uint64_t b = off > kStringContext ? off - kStringContext : 0;
-                    const uint64_t e = std::min<uint64_t>(m.size, off + chunk + kStringContext);
-                    bytes.assign(size_t(e - b), 0);
-                    MemoryBuffer mb = cur->QueryMemoryBuffer(GuestAddress{ m.base + b },
-                                                             BufferView{ bytes.data(), bytes.size() },
-                                                             QueryMemoryPolicy::GloballyAggressive);
-                    if ( mb.Memory.Size == 0 )
-                        continue;
-                    bytes.resize(size_t(mb.Memory.Size));
-                    strings.inspect(m.base + b, bytes, at);
-                }
+                    UniqueCursor cur = backend->new_engine_cursor();
+                    if ( !cur )
+                        throw std::runtime_error("no engine cursor");   // not done: msttd_parallel says so
+                    size_t begin = 0, end = 0;
+                    while ( !stop.load() && next(&begin, &end) )
+                    {
+                        for ( size_t k = begin; k < end; k++, done++ )
+                        {
+                            const ModuleInfo &m = mods[first + k];
+                            Image &img = images[k];
+                            cur->SetPosition(from_core(m.loaded));
+                            img.pos = cur->GetPosition();
+                            for ( uint64_t off = 0; off < m.size; off += chunk )
+                            {
+                                const uint64_t b = off > kStringContext ? off - kStringContext : 0;
+                                const uint64_t e = std::min<uint64_t>(m.size, off + chunk + kStringContext);
+                                Piece p;
+                                p.at = m.base + b;
+                                p.bytes.assign(size_t(e - b), 0);
+                                MemoryBuffer mb = cur->QueryMemoryBuffer(GuestAddress{ p.at },
+                                                                         BufferView{ p.bytes.data(), p.bytes.size() },
+                                                                         QueryMemoryPolicy::GloballyAggressive);
+                                if ( mb.Memory.Size == 0 )
+                                    continue;
+                                p.bytes.resize(size_t(std::min<uint64_t>(mb.Memory.Size, p.bytes.size())));
+                                img.pieces.push_back(std::move(p));
+                            }
+                        }
+                    }
+                });
+                if ( !read )
+                    return false;
+                for ( const Image &img : images )
+                    for ( const Piece &p : img.pieces )
+                        strings.inspect(p.at, p.bytes, img.pos);
+                first = last;
             }
             return true;
         }
@@ -532,6 +1003,18 @@ namespace idattd
         }
         SharedRun::Runner runner(m_scansRun, progress);
         const uint64_t space = user_space_end();
+        // Each stage's time, for the log: the second replay is the one that
+        // runs in order, and the one to look at when the scan is slow.
+        using Clock = std::chrono::steady_clock;
+        Clock::time_point t_mark = Clock::now();
+        auto lap = [&t_mark]() -> unsigned
+        {
+            const Clock::time_point now = Clock::now();
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - t_mark).count();
+            t_mark = now;
+            return (unsigned)ms;
+        };
+        unsigned ms_written = 0, ms_plan = 0, ms_replay = 0, ms_images = 0;
 
         UniqueCursor cur = new_engine_cursor();
         if ( !cur )
@@ -539,19 +1022,32 @@ namespace idattd
         Ranges written;
         bool   capped = false;
         {
-            ScaledProgress stage(&runner, 0, 30);
+            ScaledProgress stage(&runner, 0, 20);
             if ( !scan_written(cur.get(), space, &stage, &written, &capped) )
             {
                 qr->cancelled = true;
                 return false;
             }
         }
+        ms_written = lap();
         const std::vector<ModuleInfo> mods = modules();
         bool exec_capped = false;
         const std::vector<std::pair<uint64_t, uint64_t>> exec = watch_ranges(written, mods, &exec_capped);
 
+        ExecPlan plan;
+        bool planned = false;
+        {
+            ScaledProgress stage(&runner, 20, 20);
+            if ( !plan_executions(this, exec, &stage, &plan, &planned) )
+            {
+                qr->cancelled = true;
+                return false;
+            }
+        }
+        ms_plan = lap();
+
         std::unique_ptr<MsTtdScanResults> res(new MsTtdScanResults);
-        WriteReplay pass(exec, res->strings);
+        WriteReplay pass(planned ? plan.code : exec, res->strings, planned ? &plan : nullptr);
         // A fresh cursor for the second replay, as for the first.
         cur = new_engine_cursor();
         if ( !cur )
@@ -567,7 +1063,7 @@ namespace idattd
             wp.Size       = space;
             wp.AccessMask = DataAccessMask::Write;
             arm.watch(wp);
-            for ( const auto &[lo, hi] : exec )
+            for ( const auto &[lo, hi] : planned ? plan.watch : exec )
             {
                 MemoryWatchpointData x{};
                 x.Address    = GuestAddress{ lo };
@@ -576,24 +1072,28 @@ namespace idattd
                 arm.watch(x);
             }
             arm.on_watchpoint(on_hit);
-            ScaledProgress stage(&runner, 30, 60);
+            ScaledProgress stage(&runner, 40, 50);
             if ( !arm.sweep(TtdPosition::Min, TtdPosition::Max, &stage) )
             {
                 qr->cancelled = true;
                 return false;
             }
         }
+        pass.inject_rest();
+        pass.planned_counts();
         cur->SetPosition(TtdPosition::Max);
         pass.finish_windows(cur.get());
+        ms_replay = lap();
 
         {
             ScaledProgress stage(&runner, 90, 10);
-            if ( !scan_module_strings(cur.get(), mods, res->strings, &stage) )
+            if ( !scan_module_strings(this, mods, res->strings, &stage) )
             {
                 qr->cancelled = true;
                 return false;
             }
         }
+        ms_images = lap();
 
         BufferScan &buffers = pass.buffers();
         buffers.finish();
@@ -616,9 +1116,17 @@ namespace idattd
             res->selfmod.push_back(h);
         res->truncated = capped || exec_capped || pass.truncated || buffers.truncated || pass.last_truncated()
                       || res->strings.truncated;
-        msttd_log("[ida-ttd] write scan: %d range(s) written, %d watched for execution%s; %d self-modifying "
-                  "instruction(s), %d buffer(s).\n", (int)written.size(), (int)exec.size(),
-                  exec_capped ? " (capped)" : "", (int)res->selfmod.size(), (int)res->buffers.size());
+        char how[160];
+        if ( planned )
+            snprintf(how, sizeof(how), "%zu address(es) ran there, %zu watched in order, %zu handed over",
+                     plan.executed, plan.replayed.size(), plan.firsts.size());
+        else
+            snprintf(how, sizeof(how), "all watched in order");
+        msttd_log("[ida-ttd] write scan: %d range(s) written, %d watched for execution%s (%s); %d self-modifying "
+                  "instruction(s), %d buffer(s). %u ms finding the writes, %u ms on what ran, %u ms replaying "
+                  "the writes, %u ms on the module images, %u ms on the buffers.\n", (int)written.size(),
+                  (int)exec.size(), exec_capped ? " (capped)" : "", how, (int)res->selfmod.size(),
+                  (int)res->buffers.size(), ms_written, ms_plan, ms_replay, ms_images, lap());
         std::lock_guard<std::mutex> lock(m_scansMtx);
         if ( m_scans.p == nullptr )
             m_scans.p = res.release();
@@ -749,8 +1257,11 @@ namespace idattd
         const uint64_t span = std::max<uint64_t>(s1 - s0 + 1, 1);
         const uint64_t space = user_space_end();
 
-        std::unordered_map<uint64_t, HeatCell> cells;
-        bool capped = false;
+        // Counts do not depend on order: a parallel replay, each engine
+        // thread counting into its own cells, summed afterwards.
+        using Cells = std::unordered_map<uint64_t, HeatCell>;
+        PerThread<Cells> shards;
+        std::atomic<bool> capped{ false };
         auto on_hit = [&](ICursorView::MemoryWatchpointResult const &w, IThreadView const *t) noexcept -> bool
         {
             const DataAccessType k = w.AccessType;
@@ -765,7 +1276,7 @@ namespace idattd
             const uint64_t page = (uint64_t)w.Address >> page_shift;
             try
             {
-                HeatCell &c = cells[(page << 12) | slice];
+                HeatCell &c = shards.local()[(page << 12) | slice];
                 c.page  = page;
                 c.slice = (uint32_t)slice;
                 if ( k == DataAccessType::Read )
@@ -777,7 +1288,7 @@ namespace idattd
             }
             catch ( ... )
             {
-                capped = true;
+                capped.store(true, std::memory_order_relaxed);
             }
             return false;
         };
@@ -789,13 +1300,39 @@ namespace idattd
         const bool whole = when.whole_trace();
         bool complete;
         {
-            ArmedSweep arm(cur.get(), ReplayFlags::ReplaySegmentsSequentially, EventMask::MemoryWatchpoint);
+            ArmedSweep arm(cur.get(), kParallelSweep, EventMask::MemoryWatchpoint);
             arm.watch(wp);
             arm.on_watchpoint(on_hit);
             complete = arm.sweep(whole ? TtdPosition::Min : first, whole ? TtdPosition::Max : last, progress);
         }
+        Cells cells;
+        try
+        {
+            shards.each([&cells](Cells &mine)
+            {
+                if ( cells.empty() )
+                {
+                    cells.swap(mine);
+                    return;
+                }
+                for ( const auto &[key, c] : mine )
+                {
+                    HeatCell &into = cells[key];
+                    into.page      = c.page;
+                    into.slice     = c.slice;
+                    into.reads    += c.reads;
+                    into.writes   += c.writes;
+                    into.executes += c.executes;
+                }
+                Cells().swap(mine);
+            });
+        }
+        catch ( ... )
+        {
+            capped = true;
+        }
         r.cancelled = !complete;
-        r.truncated = capped;
+        r.truncated = capped.load();
         const size_t before = out->size();
         out->reserve(before + cells.size());
         for ( const auto &[key, c] : cells )

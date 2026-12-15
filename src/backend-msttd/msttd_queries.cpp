@@ -8,6 +8,7 @@
 
 #include "backend-msttd/msttd_backend.h"
 #include "backend-msttd/msttd_sweep.h"
+#include "backend-msttd/msttd_host.h"
 
 using namespace TTD;
 using namespace TTD::Replay;
@@ -68,36 +69,6 @@ namespace idattd
         if ( !cur )
             return r;
 
-        std::vector<Access> hits;
-        bool hit_cap = false;
-        auto on_hit = [&hits, &hit_cap, kinds](ICursorView::MemoryWatchpointResult const &w,
-                                               IThreadView const *t) noexcept -> bool
-        {
-            uint8_t k = kind_of(w.AccessType);
-            if ( k == 0 || (k & kinds) == 0 )
-                return false;
-            if ( hits.size() >= kMaxHits )
-            {
-                hit_cap = true;
-                return false;
-            }
-            try
-            {
-                Access a;
-                a.pos  = to_core(t->GetPosition());
-                a.tid  = (uint32_t)t->GetThreadInfo().Id;
-                a.pc   = (ea_t)(uint64_t)t->GetProgramCounter();
-                a.addr = (ea_t)(uint64_t)w.Address;
-                a.size = (uint32_t)w.Size;
-                a.kind = k;
-                hits.push_back(a);
-            }
-            catch ( ... )
-            {
-            }
-            return false;       // collecting them, not stopping on them
-        };
-
         // Segment filtering stays on: a watchpoint is maskable, so the engine
         // skips the parts of the recording that never touch the range.
         // Read, Write and Execute only, as query_executed and the scans ask.
@@ -117,13 +88,44 @@ namespace idattd
         wp.Address    = GuestAddress{ (uint64_t)lo };
         wp.Size       = (uint64_t)(hi - lo);
         wp.AccessMask = am;
-        bool complete;
+
+        // In parallel, keeping the earliest kMaxHits as a sequential replay
+        // would (sweep_earliest): the hits are sorted below in any case.
+        auto sweep = [&](TtdPosition first, TtdPosition last, EarliestEvents<Access> &hits,
+                         ProgressSink *sink) -> bool
         {
-            ArmedSweep arm(cur.get(), ReplayFlags::ReplaySegmentsSequentially, EventMask::MemoryWatchpoint);
+            auto on_hit = [&hits, kinds](ICursorView::MemoryWatchpointResult const &w,
+                                         IThreadView const *t) noexcept -> bool
+            {
+                uint8_t k = kind_of(w.AccessType);
+                if ( k == 0 || (k & kinds) == 0 )
+                    return false;
+                try
+                {
+                    Access a;
+                    a.pos  = to_core(t->GetPosition());
+                    a.tid  = (uint32_t)t->GetThreadInfo().Id;
+                    a.pc   = (ea_t)(uint64_t)t->GetProgramCounter();
+                    a.addr = (ea_t)(uint64_t)w.Address;
+                    a.size = (uint32_t)w.Size;
+                    a.kind = k;
+                    hits.add(a);
+                }
+                catch ( ... )
+                {
+                }
+                return false;       // collecting them, not stopping on them
+            };
+            ArmedSweep arm(cur.get(), kParallelSweep, EventMask::MemoryWatchpoint);
             arm.watch(wp);
             arm.on_watchpoint(on_hit);
-            complete = arm.sweep(range_first(when), range_last(when), progress);
-        }
+            return arm.sweep(first, last, sink);
+        };
+        std::vector<Access> hits;
+        bool hit_cap = false;
+        const bool complete = sweep_earliest<Access>(range_first(when), range_last(when), kMaxHits,
+                                                     [](const Access &a) { return from_core(a.pos); },
+                                                     sweep, progress, &hits, &hit_cap);
 
         // A timeline must not depend on how the engine scheduled the work, and
         // sorting on the whole tuple groups duplicates for the pass below.
@@ -211,14 +213,29 @@ namespace idattd
             return r;
         }
 
-        // Cached last hit: consecutive instructions almost always land in the
-        // same span, so the search is only paid at module changes.
-        Bin *cache = nullptr;
-        auto on_exec = [&bins, &cache](ICursorView::MemoryWatchpointResult const &w,
-                                       IThreadView const *) noexcept -> bool
+        // Cached last hit, per engine thread: consecutive instructions almost
+        // always land in the same span, so the search is only paid at module
+        // changes. The replay is parallel (a set of addresses does not
+        // depend on order), so the bits are set atomically; a bit already
+        // set, by far the common case in a loop, is only read.
+        struct Cache
+        {
+            Bin *b = nullptr;
+        };
+        PerThread<Cache> caches;
+        auto on_exec = [&bins, &caches](ICursorView::MemoryWatchpointResult const &w,
+                                        IThreadView const *) noexcept -> bool
         {
             uint64_t a = (uint64_t)w.Address;
-            Bin     *b = cache;
+            Cache *cache = nullptr;
+            try
+            {
+                cache = &caches.local();
+            }
+            catch ( ... )
+            {
+            }
+            Bin *b = cache != nullptr ? cache->b : nullptr;
             if ( b == nullptr || a < (uint64_t)b->lo || a >= (uint64_t)b->hi )
             {
                 size_t lo = 0, hi = bins.size();
@@ -235,10 +252,14 @@ namespace idattd
                 b = &bins[lo - 1];
                 if ( a >= (uint64_t)b->hi )
                     return false;
-                cache = b;
+                if ( cache != nullptr )
+                    cache->b = b;
             }
             uint64_t off = a - (uint64_t)b->lo;
-            b->bits[(size_t)(off >> 3)] |= (uint8_t)(1u << (off & 7));
+            std::atomic_ref<uint8_t> byte(b->bits[(size_t)(off >> 3)]);
+            const uint8_t bit = (uint8_t)(1u << (off & 7));
+            if ( (byte.load(std::memory_order_relaxed) & bit) == 0 )
+                byte.fetch_or(bit, std::memory_order_relaxed);
             // Counting executions, not stopping on them: accepting would end
             // the replay at the first instruction that ran.
             return false;
@@ -248,7 +269,7 @@ namespace idattd
         // parts of the recording that never touch it.
         bool complete;
         {
-            ArmedSweep arm(cur.get(), ReplayFlags::ReplaySegmentsSequentially, EventMask::MemoryWatchpoint);
+            ArmedSweep arm(cur.get(), kParallelSweep, EventMask::MemoryWatchpoint);
             for ( const auto &x : merged )
             {
                 MemoryWatchpointData wp{};
@@ -309,7 +330,12 @@ namespace idattd
             uint64_t hits = 0;
             Position first;
         };
-        std::map<ea_t, std::map<ea_t, Seen>> seen;
+        using Sites = std::map<ea_t, std::map<ea_t, Seen>>;
+        struct Shard
+        {
+            Sites  sites;
+            size_t entries = 0;
+        };
         bool hit_cap = false;
 
         auto in_scope = [&spans](ea_t a) noexcept -> bool
@@ -326,52 +352,136 @@ namespace idattd
             return lo != 0 && a < spans[lo - 1].second;
         };
 
-        auto on_call_ret = [&](GuestAddress target, GuestAddress fall_through, IThreadView const *t) noexcept
+        // A site that reaches a great many targets is a dispatcher, and
+        // listing hundreds of them helps nobody: the first few are kept, and
+        // the first kMaxSites sites. "First" is by the recording's order. A
+        // parallel replay (the answer is counts and earliest positions,
+        // which do not depend on order) keeps every site and target, each
+        // engine thread its own, and the merge below keeps the earliest, the
+        // same ones a sequential replay keeps as it meets them. Past
+        // kMaxEntries in one thread (a recording full of dispatchers) it
+        // stops, and a sequential replay keeps them as it goes instead.
+        static const size_t kMaxEntries = 1000000;
+        PerThread<Shard>  shards;
+        Shard             in_order;     // the sequential replay's, whichever thread calls back
+        std::atomic<bool> overflow{ false };
+        auto collect = [&](bool sequential) -> bool
         {
-            if ( (uint64_t)fall_through == 0 )
-                return;                         // a return, not a call
-            // The callback fires on the call instruction, so the thread's
-            // program counter is the call site.
-            ea_t site = (ea_t)(uint64_t)t->GetProgramCounter();
-            if ( !in_scope(site) )
-                return;
-            try
+            auto on_call_ret = [&](GuestAddress target, GuestAddress fall_through, IThreadView const *t) noexcept
             {
-                auto it = seen.find(site);
-                if ( it == seen.end() )
+                if ( (uint64_t)fall_through == 0 )
+                    return;                         // a return, not a call
+                // The callback fires on the call instruction, so the thread's
+                // program counter is the call site.
+                ea_t site = (ea_t)(uint64_t)t->GetProgramCounter();
+                if ( !in_scope(site) )
+                    return;
+                try
                 {
-                    if ( seen.size() >= kMaxSites )
+                    Shard &sh = sequential ? in_order : shards.local();
+                    auto it = sh.sites.find(site);
+                    if ( it == sh.sites.end() )
                     {
-                        hit_cap = true;
-                        return;
+                        if ( sequential && sh.sites.size() >= kMaxSites )
+                        {
+                            hit_cap = true;
+                            return;
+                        }
+                        it = sh.sites.emplace(site, std::map<ea_t, Seen>()).first;
                     }
-                    it = seen.emplace(site, std::map<ea_t, Seen>()).first;
+                    const ea_t     tgt = (ea_t)(uint64_t)target;
+                    const Position pos = to_core(t->GetPosition());
+                    auto tt = it->second.find(tgt);
+                    if ( tt == it->second.end() )
+                    {
+                        if ( sequential ? it->second.size() >= kMaxTargetsPerSite : sh.entries >= kMaxEntries )
+                        {
+                            if ( !sequential )
+                                overflow.store(true, std::memory_order_relaxed);
+                            return;
+                        }
+                        tt = it->second.emplace(tgt, Seen{ 0, pos }).first;
+                        sh.entries++;
+                    }
+                    else if ( pos < tt->second.first )
+                    {
+                        tt->second.first = pos;     // met out of order
+                    }
+                    tt->second.hits++;
                 }
-                // A site that reaches a great many targets is a dispatcher, and
-                // listing hundreds of them helps nobody. Keep the first few.
-                ea_t tgt = (ea_t)(uint64_t)target;
-                auto tt = it->second.find(tgt);
-                if ( tt == it->second.end() )
+                catch ( ... )
                 {
-                    if ( it->second.size() >= kMaxTargetsPerSite )
-                        return;
-                    tt = it->second.emplace(tgt, Seen{ 0, to_core(t->GetPosition()) }).first;
                 }
-                tt->second.hits++;
-            }
-            catch ( ... )
-            {
-            }
-        };
-
-        // A call/return callback is not a maskable event, so there is nothing
-        // for segment filtering to work with.
-        bool complete;
-        {
+            };
+            // A call/return callback is not a maskable event, so there is
+            // nothing for segment filtering to work with.
             ArmedSweep arm(cur.get(), ReplayFlags::ReplayAllSegmentsWithoutFiltering
-                                    | ReplayFlags::ReplaySegmentsSequentially);
+                                    | (sequential ? kSequentialSweep : kParallelSweep));
             arm.on_call_return(on_call_ret);
-            complete = arm.sweep(TtdPosition::Min, TtdPosition::Max, progress);
+            StopFlagProgress sink(progress, overflow);
+            return arm.sweep(TtdPosition::Min, TtdPosition::Max, &sink);
+        };
+        bool complete = collect(false);
+        if ( overflow.load() && (progress == nullptr || !progress->cancelled()) )
+        {
+            shards.each([](Shard &sh) { Sites().swap(sh.sites); sh.entries = 0; });
+            overflow = false;
+            complete = collect(true);
+        }
+
+        // One map, each target's hits summed and its first time the earliest.
+        Sites seen;
+        auto merge = [&seen](Shard &sh)
+        {
+            for ( auto &[site, targets] : sh.sites )
+            {
+                if ( targets.empty() )
+                    continue;           // its target was not kept
+                std::map<ea_t, Seen> &into = seen[site];
+                for ( auto &[tgt, s] : targets )
+                {
+                    auto [it, fresh] = into.emplace(tgt, s);
+                    if ( fresh )
+                        continue;
+                    it->second.hits += s.hits;
+                    if ( s.first < it->second.first )
+                        it->second.first = s.first;
+                }
+            }
+            Sites().swap(sh.sites);
+        };
+        shards.each(merge);
+        merge(in_order);
+        // The caps, as a sequential replay applies them: the earliest
+        // targets of each site, and the sites first reached earliest.
+        auto first_of = [](const std::map<ea_t, Seen> &targets)
+        {
+            Position p = targets.begin()->second.first;
+            for ( const auto &[tgt, s] : targets )
+                if ( s.first < p )
+                    p = s.first;
+            return p;
+        };
+        for ( auto &[site, targets] : seen )
+        {
+            if ( targets.size() <= kMaxTargetsPerSite )
+                continue;
+            std::vector<std::pair<Position, ea_t>> order;
+            for ( const auto &[tgt, s] : targets )
+                order.emplace_back(s.first, tgt);
+            std::sort(order.begin(), order.end());
+            for ( size_t i = kMaxTargetsPerSite; i < order.size(); i++ )
+                targets.erase(order[i].second);
+        }
+        if ( seen.size() > kMaxSites )
+        {
+            std::vector<std::pair<Position, ea_t>> order;
+            for ( const auto &[site, targets] : seen )
+                order.emplace_back(first_of(targets), site);
+            std::sort(order.begin(), order.end());
+            for ( size_t i = kMaxSites; i < order.size(); i++ )
+                seen.erase(order[i].second);
+            hit_cap = true;
         }
 
         for ( const auto &[site, targets] : seen )
@@ -394,107 +504,278 @@ namespace idattd
     //=======================================================================
     // Calls to functions
     //=======================================================================
+
+    // Two parallel replays, where one sequential replay used to pair each
+    // call with its return as it went (a stack of open calls per thread):
+    //
+    //   1. The call/return callback keeps the calls to the targets, with the
+    //      address each returns to and the stack pointer at the call.
+    //   2. The returns to those addresses. Few: an execute watchpoint on
+    //      each, which segment filtering makes cheap. Many: the call/return
+    //      callback again, keeping the returns to them.
+    //
+    // Then each call takes the first return to its address on its thread
+    // with the stack back where it was at the call (a recursive call's
+    // return comes first, deeper), before the thread's next call made at
+    // that depth or above: by then the call has been left another way (an
+    // exception, a longjmp), and it has no return of its own. That is the
+    // sequential pairing's answer, which the order of a parallel replay's
+    // callbacks cannot give directly.
+    //
+    // A broad pattern over a long trace produces tens of millions of calls;
+    // the earliest kMaxRecords are kept.
+    static const size_t kMaxRecords = 2000000;
+    // Up to this many return addresses get an execute watchpoint each.
+    static const size_t kMaxReturnWatchpoints = 4096;
+
     QueryResult MsTtdBackend::query_calls(const std::vector<ea_t> &targets, PositionRange when,
                                           std::vector<CallEvent> *out, ProgressSink *progress)
     {
         QueryResult r;
         if ( !m_engine || out == nullptr )
             return r;
-        UniqueCursor sweep = new_engine_cursor();
-        if ( !sweep )
+        UniqueCursor cur = new_engine_cursor();
+        if ( !cur )
             return r;
 
         const std::set<ea_t> wanted(targets.begin(), targets.end());
         struct Rec
         {
-            CallEvent ev;
-            uint64_t  retAddr;
+            CallEvent   ev;
+            TtdPosition pos;            // the call instruction, as the engine has it
+            uint64_t    ret_addr = 0;
+            uint64_t    sp       = 0;   // at the call instruction, before its push
+            uint32_t    utid     = 0;
+            TtdPosition bound;          // its return, if any, comes before this
         };
-        std::vector<Rec> recs;
-        std::map<uint32_t, std::vector<size_t>> inflight;   // per-thread call stack
 
-        // A broad pattern over a long trace produces tens of millions of hits.
-        static const size_t kMaxRecords = 2000000;
-        bool truncated = false;
-
-        auto on_call_ret = [&](GuestAddress instr, GuestAddress fall_through, IThreadView const *t) noexcept
+        // ---- 1: the calls ----
+        auto sweep_calls = [&](TtdPosition first, TtdPosition last, EarliestEvents<Rec> &recs,
+                               ProgressSink *sink) -> bool
         {
-            uint32_t tid = (uint32_t)t->GetThreadInfo().Id;
-            if ( (uint64_t)fall_through != 0 )
+            auto on_call_ret = [&](GuestAddress instr, GuestAddress fall_through, IThreadView const *t) noexcept
             {
+                if ( (uint64_t)fall_through == 0 )
+                    return;                     // a return
                 // CALL: instr == callee.
-                ea_t callee = (ea_t)(uint64_t)instr;
+                const ea_t callee = (ea_t)(uint64_t)instr;
                 if ( !wanted.empty() && wanted.find(callee) == wanted.end() )
                     return;
-                if ( recs.size() >= kMaxRecords )
-                {
-                    truncated = true;
-                    return;
-                }
-                Rec rec{};
-                // The callback fires at the call instruction: the ABI's 'pos',
-                // where arguments are read with the call-site stack layout.
-                rec.ev.pos       = to_core(t->GetPosition());
-                rec.ev.entry_pos = next_on_thread(t->GetPosition());
-                rec.ev.ret_pos   = Position::none();
-                rec.ev.tid       = tid;
-                rec.ev.site      = (ea_t)(uint64_t)t->GetProgramCounter();
-                rec.ev.target    = callee;
-                rec.ev.is_call   = true;
-                rec.retAddr      = (uint64_t)fall_through;
-                // The record first: an index pushed before a push_back that
-                // throws would point one past the end, and the next RET on
-                // this thread would write through it.
                 try
                 {
-                    recs.push_back(rec);
-                    try
-                    {
-                        inflight[tid].push_back(recs.size() - 1);
-                    }
-                    catch ( ... )
-                    {
-                        recs.pop_back();
-                        throw;
-                    }
+                    Rec rec;
+                    rec.pos          = t->GetPosition();
+                    // The callback fires at the call instruction: the ABI's
+                    // 'pos', where arguments are read with the call-site
+                    // stack layout.
+                    rec.ev.pos       = to_core(rec.pos);
+                    rec.ev.entry_pos = next_on_thread(rec.pos);
+                    rec.ev.ret_pos   = Position::none();
+                    rec.ev.tid       = (uint32_t)t->GetThreadInfo().Id;
+                    rec.ev.site      = (ea_t)(uint64_t)t->GetProgramCounter();
+                    rec.ev.target    = callee;
+                    rec.ev.is_call   = true;
+                    rec.ret_addr     = (uint64_t)fall_through;
+                    rec.sp           = (uint64_t)t->GetStackPointer();
+                    rec.utid         = (uint32_t)t->GetThreadInfo().UniqueId;
+                    recs.add(rec);
                 }
                 catch ( ... )
                 {
-                    truncated = true;
                 }
+            };
+            ArmedSweep arm(cur.get(), ReplayFlags::ReplayAllSegmentsWithoutFiltering | kParallelSweep);
+            arm.on_call_return(on_call_ret);
+            return arm.sweep(first, last, sink);
+        };
+        std::vector<Rec> recs;
+        bool truncated = false;
+        const TtdPosition last = range_last(when);
+        bool complete;
+        {
+            ScaledProgress stage(progress, 0, 70);
+            complete = sweep_earliest<Rec>(range_first(when), last, kMaxRecords,
+                                           [](const Rec &x) { return x.pos; }, sweep_calls, &stage,
+                                           &recs, &truncated);
+        }
+
+        // ---- 2: their returns ----
+        if ( complete && !recs.empty() )
+        {
+            // Each call's bound: the thread's next call made at the same
+            // depth or above (the stack pointer no lower), found with a stack
+            // of the calls still waiting for one. 'recs' is in position
+            // order, so each thread's calls are in its own order.
+            std::unordered_map<uint32_t, std::vector<size_t>> waiting;
+            for ( size_t i = 0; i < recs.size(); i++ )
+            {
+                recs[i].bound = last;
+                std::vector<size_t> &w = waiting[recs[i].utid];
+                while ( !w.empty() && recs[w.back()].sp <= recs[i].sp )
+                {
+                    recs[w.back()].bound = recs[i].pos;
+                    w.pop_back();
+                }
+                w.push_back(i);
+            }
+            // The calls by thread and return address, in position order.
+            struct Key
+            {
+                uint32_t utid;
+                uint64_t to;
+                bool operator==(const Key &o) const { return utid == o.utid && to == o.to; }
+            };
+            struct KeyHash
+            {
+                size_t operator()(const Key &k) const { return std::hash<uint64_t>()(k.to * 31 + k.utid); }
+            };
+            std::unordered_map<Key, std::vector<size_t>, KeyHash> by_key;
+            std::set<uint64_t> ret_addrs;
+            for ( size_t i = 0; i < recs.size(); i++ )
+            {
+                by_key[Key{ recs[i].utid, recs[i].ret_addr }].push_back(i);
+                ret_addrs.insert(recs[i].ret_addr);
+            }
+
+            // A return worth keeping is one some call could take: that
+            // call's thread and address, inside its window, with the stack
+            // back up to the call's. A pure test, so the returns of a
+            // parallel replay are kept or dropped whatever their order; a
+            // return that can belong to no call (most of them, when the
+            // call/return callback reports every return) costs a lookup.
+            struct Ret
+            {
+                TtdPosition pos;        // back at the return address
+                uint64_t    sp = 0;     // there
+                uint32_t    utid = 0;
+                uint64_t    to = 0;
+            };
+            auto could_take = [&](const Ret &x) -> bool
+            {
+                auto it = by_key.find(Key{ x.utid, x.to });
+                if ( it == by_key.end() )
+                    return false;
+                const std::vector<size_t> &calls = it->second;
+                auto after = std::lower_bound(calls.begin(), calls.end(), x.pos,
+                                              [&](size_t i, const TtdPosition &p) { return recs[i].pos < p; });
+                // The calls before it, innermost first; recursion nests
+                // their windows, so a few are looked at.
+                size_t looked = 0;
+                for ( auto k = after; k != calls.begin() && looked < 64; looked++ )
+                {
+                    const Rec &c = recs[*--k];
+                    if ( x.pos < c.bound && c.sp <= x.sp )
+                        return true;
+                }
+                return false;
+            };
+            // Each a return per call or so; past this, a pattern this broad
+            // goes without the rest of its returns.
+            const size_t kMaxReturns = recs.size() * 4 + 1024;
+            std::atomic<size_t> nrets{ 0 };
+            std::atomic<bool>   rets_capped{ false };
+            PerThread<std::vector<Ret>> rets;
+            auto keep = [&](const Ret &x)
+            {
+                if ( !could_take(x) )
+                    return;
+                if ( nrets.fetch_add(1, std::memory_order_relaxed) >= kMaxReturns )
+                {
+                    rets_capped.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                rets.local().push_back(x);
+            };
+
+            TtdPosition from = recs.front().pos;
+            ScaledProgress stage(progress, 70, 30);
+            const uint64_t ptr_size = m_info.is64 ? 8 : 4;
+            if ( ret_addrs.size() <= kMaxReturnWatchpoints )
+            {
+                // Execute watchpoints: the position is the first instruction
+                // back in the caller, and the stack pointer is there.
+                auto on_exec = [&](ICursorView::MemoryWatchpointResult const &w, IThreadView const *t) noexcept -> bool
+                {
+                    try
+                    {
+                        Ret x;
+                        x.pos  = t->GetPosition();
+                        x.sp   = (uint64_t)t->GetStackPointer();
+                        x.utid = (uint32_t)t->GetThreadInfo().UniqueId;
+                        x.to   = (uint64_t)w.Address;
+                        keep(x);
+                    }
+                    catch ( ... )
+                    {
+                    }
+                    return false;
+                };
+                ArmedSweep arm(cur.get(), kParallelSweep, EventMask::MemoryWatchpoint);
+                for ( uint64_t a : ret_addrs )
+                {
+                    MemoryWatchpointData wp{};
+                    wp.Address    = GuestAddress{ a };
+                    wp.Size       = 1;
+                    wp.AccessMask = DataAccessMask::Execute;
+                    arm.watch(wp);
+                }
+                arm.on_watchpoint(on_exec);
+                complete = arm.sweep(from, last, &stage);
             }
             else
             {
-                // RET: instr == the address returned to. Pair it with the most
-                // recent in-flight call on this thread expecting it, and drop
-                // the calls above it, which left without returning (an
-                // exception, longjmp or tail jump) and would block every outer
-                // call from pairing.
-                auto it = inflight.find(tid);
-                if ( it != inflight.end() )
+                // The call/return callback: it fires at the return
+                // instruction, with the return address still on the stack.
+                auto on_call_ret = [&](GuestAddress instr, GuestAddress fall_through, IThreadView const *t) noexcept
                 {
-                    std::vector<size_t> &stack = it->second;
-                    for ( size_t k = stack.size(); k-- > 0; )
+                    if ( (uint64_t)fall_through != 0 || ret_addrs.count((uint64_t)instr) == 0 )
+                        return;                 // a call, or a return to no call kept
+                    try
                     {
-                        size_t idx = stack[k];
-                        if ( (uint64_t)instr != recs[idx].retAddr )
-                            continue;
-                        // The callback fires at the ret; ret_pos is just
-                        // after it, back at the return address.
-                        recs[idx].ev.ret_pos = next_on_thread(t->GetPosition());
-                        stack.resize(k);
+                        Ret x;
+                        x.pos  = from_core(next_on_thread(t->GetPosition()));
+                        x.sp   = (uint64_t)t->GetStackPointer() + ptr_size;
+                        x.utid = (uint32_t)t->GetThreadInfo().UniqueId;
+                        x.to   = (uint64_t)instr;
+                        keep(x);
+                    }
+                    catch ( ... )
+                    {
+                    }
+                };
+                ArmedSweep arm(cur.get(), ReplayFlags::ReplayAllSegmentsWithoutFiltering | kParallelSweep);
+                arm.on_call_return(on_call_ret);
+                complete = arm.sweep(from, last, &stage);
+            }
+
+            // Pair: each call takes the first return it could.
+            std::unordered_map<Key, std::vector<Ret>, KeyHash> rets_by_key;
+            rets.each([&](std::vector<Ret> &v)
+            {
+                for ( const Ret &x : v )
+                    rets_by_key[Key{ x.utid, x.to }].push_back(x);
+                std::vector<Ret>().swap(v);
+            });
+            for ( auto &[key, v] : rets_by_key )
+                std::sort(v.begin(), v.end(), [](const Ret &a, const Ret &b) { return a.pos < b.pos; });
+            for ( Rec &c : recs )
+            {
+                auto it = rets_by_key.find(Key{ c.utid, c.ret_addr });
+                if ( it == rets_by_key.end() )
+                    continue;
+                const std::vector<Ret> &v = it->second;
+                auto k = std::upper_bound(v.begin(), v.end(), c.pos,
+                                          [](const TtdPosition &p, const Ret &x) { return p < x.pos; });
+                for ( ; k != v.end() && k->pos < c.bound; ++k )
+                    if ( c.sp <= k->sp )
+                    {
+                        c.ev.ret_pos = to_core(k->pos);
                         break;
                     }
-                }
             }
-        };
-
-        bool complete;
-        {
-            ArmedSweep arm(sweep.get(), ReplayFlags::ReplayAllSegmentsWithoutFiltering
-                                      | ReplayFlags::ReplaySegmentsSequentially);
-            arm.on_call_return(on_call_ret);
-            complete = arm.sweep(range_first(when), range_last(when), progress);
+            if ( rets_capped.load() )
+                msttd_log("[ida-ttd] calls: more than %llu returns to pair; the rest have none.\n",
+                          (unsigned long long)kMaxReturns);
         }
 
         out->reserve(out->size() + recs.size());

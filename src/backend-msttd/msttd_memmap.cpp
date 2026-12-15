@@ -230,72 +230,76 @@ namespace idattd
             order[i] = i;
         std::stable_sort(order.begin(), order.end(),
                          [&](size_t a, size_t b) { return slots[a].call < slots[b].call; });
-        const bool complete = msttd_parallel(slots.size(), 8, progress,
-            [&](size_t begin, size_t end, std::atomic<size_t> &done, const std::atomic<bool> &stop)
+        const bool complete = msttd_parallel(slots.size(), 2, progress,
+            [&](const ParallelNext &next, std::atomic<size_t> &done, const std::atomic<bool> &stop)
         {
             UniqueCursor cur = new_engine_cursor();
             if ( !cur )
                 throw std::runtime_error("no engine cursor");   // not done: msttd_parallel says so
 
-            for ( size_t n = begin; n < end && !stop.load(); n++, done++ )
+            size_t begin = 0, end = 0;
+            while ( !stop.load() && next(&begin, &end) )
             {
-                const size_t i = order[n];
-                const OutSlot &sl = slots[i];
-                if ( sl.addr == 0 || (sl.width != 4 && sl.width != 8) )
-                    continue;
-                // The thread that made the call, not another that had its id.
-                const uint32_t utid = unique_thread_id(sl.tid, sl.call);
-                if ( utid == 0 )
-                    continue;
-                bool        got = false;
-                uint64_t    value = 0;
-                TtdPosition wrote = TtdPosition::Invalid;
-                auto on_hit = [&](ICursorView::MemoryWatchpointResult const &w, IThreadView const *t) noexcept -> bool
+                for ( size_t n = begin; n < end && !stop.load(); n++, done++ )
                 {
-                    const TtdPosition p = t->GetPosition();
-                    // A write of the program's own, and nothing of the kernel's at
-                    // the same position: the kernel's value is gone.
-                    if ( wrote.IsValid() && !(p == wrote) )
-                        return true;
-                    uint64_t v = 0;
-                    const bool ok = msttd_read_word(t, sl.addr, sl.width, &v);
-                    switch ( w.AccessType )
+                    const size_t i = order[n];
+                    const OutSlot &sl = slots[i];
+                    if ( sl.addr == 0 || (sl.width != 4 && sl.width != 8) )
+                        continue;
+                    // The thread that made the call, not another that had its id.
+                    const uint32_t utid = unique_thread_id(sl.tid, sl.call);
+                    if ( utid == 0 )
+                        continue;
+                    bool        got = false;
+                    uint64_t    value = 0;
+                    TtdPosition wrote = TtdPosition::Invalid;
+                    auto on_hit = [&](ICursorView::MemoryWatchpointResult const &w, IThreadView const *t) noexcept -> bool
                     {
-                        case DataAccessType::DataMismatch:
-                        case DataAccessType::NewData:
-                        case DataAccessType::Read:
-                            if ( ok )
-                            {
-                                value = v;
-                                got = true;
-                            }
+                        const TtdPosition p = t->GetPosition();
+                        // A write of the program's own, and nothing of the kernel's at
+                        // the same position: the kernel's value is gone.
+                        if ( wrote.IsValid() && !(p == wrote) )
                             return true;
-                        case DataAccessType::Write:
-                        case DataAccessType::Overwrite:
-                            wrote = p;
-                            return false;
-                        default:
-                            return false;
+                        uint64_t v = 0;
+                        const bool ok = msttd_read_word(t, sl.addr, sl.width, &v);
+                        switch ( w.AccessType )
+                        {
+                            case DataAccessType::DataMismatch:
+                            case DataAccessType::NewData:
+                            case DataAccessType::Read:
+                                if ( ok )
+                                {
+                                    value = v;
+                                    got = true;
+                                }
+                                return true;
+                            case DataAccessType::Write:
+                            case DataAccessType::Overwrite:
+                                wrote = p;
+                                return false;
+                            default:
+                                return false;
+                        }
+                    };
+                    MemoryWatchpointData wp{};
+                    wp.Address    = GuestAddress{ (uint64_t)sl.addr };
+                    wp.Size       = sl.width;
+                    wp.AccessMask = (DataAccessMask)((uint8_t)DataAccessMask::Read | (uint8_t)DataAccessMask::Write
+                                                   | (uint8_t)DataAccessMask::Overwrite | (uint8_t)DataAccessMask::DataMismatch
+                                                   | (uint8_t)DataAccessMask::NewData);
+                    wp.ThreadId   = (UniqueThreadId)utid;
+                    {
+                        ArmedSweep arm(cur.get(), ReplayFlags::ReplayOnlyCurrentThread
+                                                | ReplayFlags::ReplaySegmentsSequentially,
+                                       EventMask::MemoryWatchpoint);
+                        arm.watch(wp);
+                        arm.on_watchpoint(on_hit);
+                        cur->SetPositionOnThread((UniqueThreadId)utid, from_core(sl.call));
+                        cur->ReplayForward(TtdPosition::Max, (StepCount)0x4000);
                     }
-                };
-                MemoryWatchpointData wp{};
-                wp.Address    = GuestAddress{ (uint64_t)sl.addr };
-                wp.Size       = sl.width;
-                wp.AccessMask = (DataAccessMask)((uint8_t)DataAccessMask::Read | (uint8_t)DataAccessMask::Write
-                                               | (uint8_t)DataAccessMask::Overwrite | (uint8_t)DataAccessMask::DataMismatch
-                                               | (uint8_t)DataAccessMask::NewData);
-                wp.ThreadId   = (UniqueThreadId)utid;
-                {
-                    ArmedSweep arm(cur.get(), ReplayFlags::ReplayOnlyCurrentThread
-                                            | ReplayFlags::ReplaySegmentsSequentially,
-                                   EventMask::MemoryWatchpoint);
-                    arm.watch(wp);
-                    arm.on_watchpoint(on_hit);
-                    cur->SetPositionOnThread((UniqueThreadId)utid, from_core(sl.call));
-                    cur->ReplayForward(TtdPosition::Max, (StepCount)0x4000);
+                    if ( got )
+                        (*out)[i] = value;
                 }
-                if ( got )
-                    (*out)[i] = value;
             }
         });
         // Cancelled, no answer is given: the slots not reached would read
@@ -647,62 +651,66 @@ namespace idattd
                 if ( !((rc.baseOk && rc.sizeOk) || rc.d == nullptr || !rc.d->deferred) )
                     todo.push_back(i);
             }
-            const bool complete = stopped || todo.empty() || msttd_parallel(todo.size(), 8, progress,
-                [&](size_t begin, size_t end, std::atomic<size_t> &done, const std::atomic<bool> &stop)
+            const bool complete = stopped || todo.empty() || msttd_parallel(todo.size(), 2, progress,
+                [&](const ParallelNext &next, std::atomic<size_t> &done, const std::atomic<bool> &stop)
             {
                 UniqueCursor cur = new_engine_cursor();
                 UniqueCursor readback;      // recover_by_readback's, kept apart from 'cur'
                 if ( !cur )
                     throw std::runtime_error("no engine cursor");   // not done: msttd_parallel says so
-                for ( size_t k = begin; k < end && !stop.load(); k++, done++ )
+                size_t begin = 0, end = 0;
+                while ( !stop.load() && next(&begin, &end) )
                 {
-                    Rec &rc = st.recs[todo[k]];
-                    uint32_t width = rc.is64 ? 8 : 4;
-                    cur->SetPosition(rc.retPos);
+                    for ( size_t k = begin; k < end && !stop.load(); k++, done++ )
+                    {
+                        Rec &rc = st.recs[todo[k]];
+                        uint32_t width = rc.is64 ? 8 : 4;
+                        cur->SetPosition(rc.retPos);
 
-                    // InFragmentAggressive searches the whole fragment, including
-                    // future steps where the caller's read-back usually is;
-                    // GloballyAggressive widens that at lower confidence. Both are
-                    // accepted only when page-granular (see page_granular).
-                    static const QueryMemoryPolicy pols[] =
-                    {
-                        QueryMemoryPolicy::InFragmentAggressive,
-                        QueryMemoryPolicy::GloballyAggressive,
-                    };
-                    for ( QueryMemoryPolicy pol : pols )
-                    {
-                        uint64_t v = 0;
-                        if ( !rc.baseOk && rc.pBase != 0
-                          && read_ptr_policy(cur.get(), rc.pBase, width, pol, &v)
-                          && page_granular(v) )
+                        // InFragmentAggressive searches the whole fragment, including
+                        // future steps where the caller's read-back usually is;
+                        // GloballyAggressive widens that at lower confidence. Both are
+                        // accepted only when page-granular (see page_granular).
+                        static const QueryMemoryPolicy pols[] =
                         {
-                            rc.base = v; rc.baseOk = true; viaPolicy++;
+                            QueryMemoryPolicy::InFragmentAggressive,
+                            QueryMemoryPolicy::GloballyAggressive,
+                        };
+                        for ( QueryMemoryPolicy pol : pols )
+                        {
+                            uint64_t v = 0;
+                            if ( !rc.baseOk && rc.pBase != 0
+                              && read_ptr_policy(cur.get(), rc.pBase, width, pol, &v)
+                              && page_granular(v) )
+                            {
+                                rc.base = v; rc.baseOk = true; viaPolicy++;
+                            }
+                            if ( !rc.sizeOk && rc.pSize != 0
+                              && read_ptr_policy(cur.get(), rc.pSize, width, pol, &v)
+                              && page_granular(v) )
+                            {
+                                rc.size = v; rc.sizeOk = true; viaPolicy++;
+                            }
+                            if ( rc.baseOk && rc.sizeOk )
+                                break;
+                        }
+
+                        if ( (rc.baseOk || rc.pBase == 0) && (rc.sizeOk || rc.pSize == 0) )
+                            continue;
+                        if ( !readback )
+                            readback = new_engine_cursor();
+                        if ( !readback )
+                            continue;
+                        if ( !rc.baseOk && rc.pBase != 0
+                          && recover_by_readback(readback.get(), rc.retPos, rc.tid, rc.pBase, width, &rc.base) )
+                        {
+                            rc.baseOk = true; viaReplay++;
                         }
                         if ( !rc.sizeOk && rc.pSize != 0
-                          && read_ptr_policy(cur.get(), rc.pSize, width, pol, &v)
-                          && page_granular(v) )
+                          && recover_by_readback(readback.get(), rc.retPos, rc.tid, rc.pSize, width, &rc.size) )
                         {
-                            rc.size = v; rc.sizeOk = true; viaPolicy++;
+                            rc.sizeOk = true; viaReplay++;
                         }
-                        if ( rc.baseOk && rc.sizeOk )
-                            break;
-                    }
-
-                    if ( (rc.baseOk || rc.pBase == 0) && (rc.sizeOk || rc.pSize == 0) )
-                        continue;
-                    if ( !readback )
-                        readback = new_engine_cursor();
-                    if ( !readback )
-                        continue;
-                    if ( !rc.baseOk && rc.pBase != 0
-                      && recover_by_readback(readback.get(), rc.retPos, rc.tid, rc.pBase, width, &rc.base) )
-                    {
-                        rc.baseOk = true; viaReplay++;
-                    }
-                    if ( !rc.sizeOk && rc.pSize != 0
-                      && recover_by_readback(readback.get(), rc.retPos, rc.tid, rc.pSize, width, &rc.size) )
-                    {
-                        rc.sizeOk = true; viaReplay++;
                     }
                 }
             });

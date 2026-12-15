@@ -174,6 +174,7 @@ namespace idattd
 
     StopReason MsTtdNavigator::step(bool forward)
     {
+        m_cursor->replaying();
         EventType sr = navigate_steps(forward, StepCount{ 1 });
         // The access is the stepped instruction's own: the step completed.
         if ( sr == EventType::MemoryWatchpoint && m_lastHitData )
@@ -186,6 +187,7 @@ namespace idattd
 
     StopReason MsTtdNavigator::run(bool forward)
     {
+        m_cursor->replaying();
         if ( !forward && data_hit_just_before() )
             return StopReason::Breakpoint;
         if ( forward )
@@ -195,6 +197,7 @@ namespace idattd
 
     StopReason MsTtdNavigator::step_over(bool forward)
     {
+        m_cursor->replaying();
         // IDA has no RESMOD_BACKOVER: "step over backwards" arrives as
         // ev_set_backwards plus RESMOD_OVER, and is a real backward step-over.
         EventType sr = forward ? navigate_over(false) : navigate_over_backward();
@@ -203,6 +206,7 @@ namespace idattd
 
     StopReason MsTtdNavigator::step_out(bool forward)
     {
+        m_cursor->replaying();
         // Likewise: backward step-out is the frame walk, not one step.
         EventType sr = forward ? navigate_over(true) : navigate_out_backward();
         return settle(sr, forward);
@@ -210,6 +214,7 @@ namespace idattd
 
     StopReason MsTtdNavigator::run_to(ea_t addr, bool forward)
     {
+        m_cursor->replaying();
         if ( !forward && data_hit_just_before() )
             return StopReason::Breakpoint;
         if ( forward && step_past_own_access()

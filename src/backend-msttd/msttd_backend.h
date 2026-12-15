@@ -243,6 +243,9 @@ namespace idattd
 
         TTD::Replay::ICursorView *exec() const { return m_exec.get(); }
         MsTtdBackend             *owner() const { return m_owner; }
+        // The navigator, before it replays on the playhead: from then on the
+        // reads go through the read cursor (see m_execPlain).
+        void replaying() { m_execPlain = false; }
 
     private:
         bool rebuild(ea_t lo, ea_t hi);
@@ -252,6 +255,12 @@ namespace idattd
         TTD::Replay::UniqueCursor m_read;     // parked at the playhead for reads
         TTD::Replay::Position     m_readPos{};
         bool                      m_readPosValid = false;
+        // The playhead was put where it is by seek() and has not replayed
+        // since, so it answers memory queries as the read cursor would, and
+        // reads need no second seek (about 17 ms) to bring that one along: a
+        // jump to a position, and every cursor that only ever seeks (the
+        // module registry's, the analyses').
+        bool                      m_execPlain = false;
 
         // Scratch, reused across reads so the hot path does not allocate.
         std::vector<uint8_t> m_probe;

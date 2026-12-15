@@ -15,14 +15,15 @@ namespace idattd
         if ( cursor == nullptr )
             return false;
 
-        // Filtering is the caller's choice (a maskable watchpoint lets the
-        // engine skip segments, a call/return callback does not), so only the
-        // sequential bit is added.
-        cursor->SetReplayFlags(cursor->GetReplayFlags() | ReplayFlags::ReplaySegmentsSequentially);
+        // The replay flags are the caller's (ArmedSweep): filtering (a
+        // maskable watchpoint lets the engine skip segments, a call/return
+        // callback does not), and whether the segments replay one at a time
+        // (kSequentialSweep) or in parallel (kParallelSweep).
 
-        // A percentage over sequence numbers, the only monotonic measure the
-        // progress callback gives. It runs on the engine's threads, so it only
-        // stores a number.
+        // A percentage over sequence numbers. The engine calls back on the
+        // replaying thread, so it only stores a number; a parallel replay
+        // reports segments as they finish, not in order, so the percentage
+        // only ever rises.
         const uint64_t from = first.IsValid() && first != TTD::Replay::Position::Min ? (uint64_t)first.Sequence : 0;
         // 'last' may be Position::Max; the cursor clamps a seek to the trace's
         // real end, which is the number a percentage needs. A real position
@@ -42,9 +43,11 @@ namespace idattd
         auto on_progress = [&pct, from, to](TTD::Replay::Position const &p) noexcept
         {
             uint64_t seq = (uint64_t)p.Sequence;
-            if ( to > from )
-                pct.store((uint32_t)(seq >= to ? 100 : seq <= from ? 0 : (seq - from) * 100 / (to - from)),
-                          std::memory_order_relaxed);
+            if ( to <= from )
+                return;
+            const uint32_t now = (uint32_t)(seq >= to ? 100 : seq <= from ? 0 : (seq - from) * 100 / (to - from));
+            if ( now > pct.load(std::memory_order_relaxed) )
+                pct.store(now, std::memory_order_relaxed);
         };
         cursor->SetReplayProgressCallback(on_progress);
         cursor->SetPosition(first);
@@ -196,6 +199,20 @@ namespace idattd
         workers = std::min(workers, kMaxWorkers);
         workers = std::min(workers, std::max<size_t>(1, items / std::max<size_t>(1, min_per_worker)));
 
+        // About eight stretches a worker: enough to even out, few enough
+        // that a worker's items stay mostly together.
+        const size_t chunk = std::max<size_t>(1, items / (workers * 8));
+        std::atomic<size_t> next_item{ 0 };
+        const ParallelNext next = [&next_item, chunk, items](size_t *begin, size_t *end) -> bool
+        {
+            const size_t b = next_item.fetch_add(chunk);
+            if ( b >= items )
+                return false;
+            *begin = b;
+            *end   = std::min(items, b + chunk);
+            return true;
+        };
+
         std::atomic<size_t> done{ 0 };
         std::atomic<size_t> finished{ 0 };
         std::atomic<bool>   stop{ false };
@@ -206,12 +223,12 @@ namespace idattd
         pool.reserve(workers);
         for ( size_t w = 0; w < workers; w++ )
         {
-            const size_t begin = items * w / workers, end = items * (w + 1) / workers;
-            pool.emplace_back([&, begin, end]()
+            pool.emplace_back([&]()
             {
                 // A worker that threw left its items undone: the whole is
                 // reported as stopped, as if cancelled, never as complete.
-                try { work(begin, end, done, stop); } catch ( ... ) { threw = true; }
+                // The others take what is left of the work.
+                try { work(next, done, stop); } catch ( ... ) { threw = true; }
                 {
                     std::lock_guard<std::mutex> lock(mu);
                     finished++;
