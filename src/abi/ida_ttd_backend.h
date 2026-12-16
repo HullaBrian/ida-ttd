@@ -109,9 +109,10 @@ extern "C" {
  * backends built for 4, which check for 4 exactly, keep loading.
  * 5 (additive): ittd_mapping_change.syscall (was 'reserved', always 0) and
  * the ITTD_MAPCALL_* values. 6 (additive): query_byte_search, with
- * ittd_byte_search and ittd_byte_hit.
+ * ittd_byte_search and ittd_byte_hit. 7 (additive): query_syscall_registers,
+ * with ittd_syscall_regs and ITTD_CAP_SYSCALL_REGS.
  */
-#define ITTD_ABI_VERSION 6u
+#define ITTD_ABI_VERSION 7u
 #define ITTD_ABI_LAYOUT  4u
 
 #define ITTD_BADADDR 0xFFFFFFFFFFFFFFFFull
@@ -207,6 +208,11 @@ typedef struct ittd_position_range
  * The core then reads registers for a whole listing up front; without the
  * bit it reads them through the cursor it already has at each position. */
 #define ITTD_CAP_BATCH_REGS       0x2000u
+/* query_syscall_registers answers: the recording stores the registers each
+ * syscall's arguments were in and the rax its thread resumed with (a Sogen
+ * recording made at 0858eb46 or later), so they need not be rebuilt with
+ * regs_at. */
+#define ITTD_CAP_SYSCALL_REGS     0x4000u
 
 #define ITTD_NAME_MAX  256
 #define ITTD_PATH_MAX  520
@@ -376,7 +382,10 @@ typedef struct ittd_exception
  * a backend with ITTD_CAP_SYSCALLS.
  *
  * The arguments are the registers at 'pos' (r10, rdx, r8, r9, then the
- * stack), which regs_at reads in a batch.
+ * stack), which regs_at reads in a batch, or query_syscall_registers where
+ * the recording keeps them. 'result' is what the program saw: rax where the
+ * thread resumed, which for a call that blocked can differ from the status
+ * its handler gave at once.
  */
 typedef struct ittd_syscall
 {
@@ -386,6 +395,24 @@ typedef struct ittd_syscall
     uint32_t      tid;              /* 0 when unknown */
     char          name[64];         /* "NtCreateFile"; empty when unknown */
 } ittd_syscall;
+
+/*
+ * What the recording stored of a syscall's registers (query_syscall_registers),
+ * one for each ittd_syscall query_syscalls lists, in the same order. Only the
+ * registers its arguments are in: on x64 the first four are in r10 (where the
+ * stub moved rcx), rdx, r8 and r9, and the fifth on at rsp + 0x28.
+ */
+typedef struct ittd_syscall_regs
+{
+    uint64_t      args[4];          /* r10, rdx, r8, r9 at the syscall instruction */
+    uint64_t      rsp;              /* at the syscall instruction */
+    uint64_t      resume_result;    /* rax at the thread's next instruction, with ITTD_SYSREGS_RESUME */
+    uint32_t      flags;            /* ITTD_SYSREGS_* */
+    uint32_t      reserved;
+} ittd_syscall_regs;
+
+/* resume_result is known: the thread ran again after the syscall. */
+#define ITTD_SYSREGS_RESUME 0x1u
 
 /* One out parameter of a syscall, for query_out_values: where it points,
  * and what it held when the call was made. */
@@ -1315,6 +1342,17 @@ typedef struct ittd_backend_api
     int (*query_byte_search)(ittd_backend *b, const ittd_byte_search *req,
                              ittd_byte_hit *buf, size_t cap, size_t *out_count,
                              int *out_truncated, const ittd_progress *progress);
+
+    /* ---- recorded syscall registers (ABI 7) ---------------------------- */
+
+    /* The registers each syscall query_syscalls lists was made with, in the
+     * same order and number (ittd_syscall_regs). A count query that reads
+     * them out of the recording in milliseconds, where regs_at at every
+     * syscall rebuilds each state. Only called when ITTD_CAP_SYSCALL_REGS is
+     * set. Optional. */
+    int (*query_syscall_registers)(ittd_backend *b,
+                                   ittd_syscall_regs *buf, size_t cap, size_t *out_count,
+                                   int *out_truncated, const ittd_progress *progress);
 } ittd_backend_api;
 
 /* query_register_change: xmm registers follow the general-purpose ones. */

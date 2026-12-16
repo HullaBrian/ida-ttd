@@ -45,8 +45,9 @@ namespace idattd
         // does not qualify.
         bool mapping_changes  = false;
         // Dispatched syscalls are recorded: which, where, and what they
-        // returned. Not necessarily their arguments: Sogen records the result
-        // and the host writes, not the registers going in.
+        // returned. Not necessarily their arguments: a Sogen recording made
+        // before 0858eb46 has the result and the host writes, not the
+        // registers going in (syscall_regs below).
         bool syscalls         = false;
         // Module export tables come out of the recording, so the core does not
         // need to parse them out of guest memory.
@@ -75,6 +76,10 @@ namespace idattd
         // Bytes can be searched for through the recording's memory
         // (query_byte_search). No ITTD_CAP bit: the table entry says it.
         bool byte_search      = false;
+        // The recording stores each syscall's argument registers and the rax
+        // its thread resumed with (query_syscall_registers), so they are read
+        // rather than rebuilt with registers_at (ITTD_CAP_SYSCALL_REGS).
+        bool syscall_regs     = false;
     };
 
     // ------------------------------------------------------------- the trace
@@ -761,6 +766,16 @@ namespace idattd
         // capabilities().syscalls; a backend without it answers not-ran.
         virtual QueryResult query_syscalls(std::vector<SyscallEvent> *out,
                                            ProgressSink *progress)
+        {
+            qnotused(out); qnotused(progress);
+            return QueryResult{};
+        }
+
+        // The registers each of query_syscalls' calls was made with, as the
+        // recording stored them: one per call, in the same order. Requires
+        // capabilities().syscall_regs; a backend without it answers not-ran.
+        virtual QueryResult query_syscall_registers(std::vector<ittd_syscall_regs> *out,
+                                                    ProgressSink *progress)
         {
             qnotused(out); qnotused(progress);
             return QueryResult{};

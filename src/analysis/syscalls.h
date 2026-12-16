@@ -19,6 +19,17 @@ namespace idattd
     // return address and the 32-byte home area.
     constexpr int SYSCALL_ARG_REGS[4] = { ITTD_REG_R8 + 2, ITTD_REG_RDX, ITTD_REG_R8, ITTD_REG_R8 + 1 };
 
+    // The registers each of 'where', syscall positions, was made with, in the
+    // same order; 'have' is 0 where they could not be had. Read from the
+    // recording where it keeps them (capabilities().syscall_regs: a Sogen
+    // recording from 0858eb46 on), and then only the argument registers
+    // (SYSCALL_ARG_REGS) and rsp, with have = ITTD_REGS_GP: every reader of
+    // a syscall's registers takes those and no other (decode_api_args takes
+    // rcx, which the caller copies from r10). The rest are rebuilt with
+    // registers_at, which on Sogen costs about 1.5 ms a syscall.
+    QueryResult syscall_registers(ITraceBackend *b, const std::vector<Position> &where,
+                                  std::vector<ittd_regs> *out, ProgressSink *progress);
+
     // The first four arguments (SYSCALL_ARG_REGS) of each syscall in
     // [first, first + count); empty where the registers were not recovered.
     using SyscallArgs = std::array<uint64_t, 4>;

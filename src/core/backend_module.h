@@ -64,6 +64,8 @@ namespace idattd
                                      ProgressSink *progress) override;
         QueryResult query_syscalls(std::vector<SyscallEvent> *out,
                                    ProgressSink *progress) override;
+        QueryResult query_syscall_registers(std::vector<ittd_syscall_regs> *out,
+                                            ProgressSink *progress) override;
         QueryResult query_self_modifying(std::vector<SelfModHit> *out,
                                          ProgressSink *progress) override;
         ForkResult  record_fork(const ForkRequest &req, ProgressSink *progress) override;

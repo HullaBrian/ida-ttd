@@ -160,6 +160,16 @@ ran a `rep stos` iteration twice (TTD-Club/sogen#100). Only `deps/unicorn`
 changed (TTD-Club/unicorn#2). The trace format and saved state are the
 same, so `154088cc` recordings still fork.
 
+Since 2026-12-15 the pin is `0858eb46` (`main`, which merged `ttd/next`
+with the 2026-11-28 upstream sync, TTD-Club/sogen#103), for `364b8f26`:
+recordings keep each syscall's argument registers and the rax its thread
+resumed with (section 22, `syscall_registers`; the format stays 10). The
+backend offers them as `query_syscall_registers` (ITTD_CAP_SYSCALL_REGS,
+ABI 7), and the syscall decoder, the handle list and the syscall list read
+them instead of rebuilding a register state at every syscall: 6 to 8 s on
+test-sample's 4,967 syscalls, now under a millisecond. Recordings made
+before it open as before, without the capability.
+
 - **The cache values matter.** `backend-sogen.vcxproj` compiles Sogen's headers
   with the defines this configuration produces (`SOGEN_BUILD_STATIC=1`,
   `SOGEN_ENABLE_RUST_CODE=0`, ...). A different configuration needs the same
@@ -288,6 +298,27 @@ its hives holds only their 340-byte headers unless the program opened them;
 delete them from a root you mean to share.
 
 ## Results
+
+Run on 2026-12-15 against `0858eb46`, Release, on both samples recorded
+that day with `record_program` (host mode, offline, the emu-root hives): 0
+checks failed. Recorded syscall registers agree with `regs_at` at every
+syscall, and the resume result with rax one step on at every sampled one.
+
+| Check | ttd-step-sample (5.9M) | test-sample (30.3M) |
+| --- | --- | --- |
+| syscalls | 558 | 4,967 |
+| `regs_at` at every syscall / the recorded registers | 0.66 s / 0.0 ms | 6.3 to 8.2 s / 0.0 ms |
+| `query_syscalls` | 9 ms, now 0.0 ms | 249 ms, now 0.2 ms |
+| self-modifying code | 11 hits, 0.4 s | 1 hit, 2.2 s |
+| fork in the middle, open | 512 ms | 502 ms |
+| strings (8+ characters) | 28,076, 1.6 s | 119,504, 8.3 s |
+| buffers | 508 | 877 |
+
+In IDA (`an.decode`, the test machine, warm): decoding test-sample's
+syscalls takes 21.4 s, of which 0.00 s on registers, where `regs_at` at
+the same syscalls takes 4.0 to 6.7 s there (10.8 s cold). A recording
+without the section decodes as before (`t_regs` 4.2 s on the 2026-11-15
+test-sample) and gives the same rows.
 
 Run on 2026-11-12 against `154088cc`, and again 2026-11-13 against `0908dc17` (same results), Release, on the `ttd-traces`
 recordings made that day with Sogen's analyzer (host mode, test-sample with

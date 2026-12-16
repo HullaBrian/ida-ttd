@@ -481,10 +481,11 @@ namespace idattd::sogen
     }
 
     // The syscall table is decoded when the trace opens, so this is a copy.
-    // The thread comes from the switch table; the arguments, which the table
-    // lacks, are left to regs_at. On query_reader: the fill builds a cpu_view
-    // for every syscall that can block, which on a large recording is
-    // seconds that the module and thread lists must not wait on 'mtx' for.
+    // The thread comes from the switch table; the arguments are in the
+    // syscall registers table (query_syscall_registers) or left to regs_at.
+    // On query_reader: without that table the fill builds a cpu_view for
+    // every syscall that can block, which on a large recording is a second
+    // that the module and thread lists must not wait on 'mtx' for.
     int query_syscalls(ittd_backend *hb, ittd_syscall *buf, size_t cap, size_t *out_count,
                        int *out_truncated, const ittd_progress *)
     {
@@ -496,6 +497,8 @@ namespace idattd::sogen
             query_reader reader(b);
             ttd::trace &t = reader.trace();
             std::span<const ttd::syscall_entry> v = t.syscalls();
+            // Empty for a recording made before Sogen kept them.
+            std::span<const ttd::syscall_register_entry> regs = t.syscall_registers();
             set_truncated(out_truncated, v.size(), cap, buf != nullptr);
             return fill(v, buf, cap, out_count, [&](const ttd::syscall_entry &e)
             {
@@ -504,18 +507,32 @@ namespace idattd::sogen
                 x.result = e.result;
                 x.number = e.id;
                 x.tid    = t.thread_at(e.step).value_or(0);
-                // A syscall that can block (a wait, a delay, a completion
-                // port) is recorded with the status its handler gave at once,
-                // STATUS_SUCCESS, though the thread resumes with the real one
-                // (STATUS_TIMEOUT for an expired wait) in rax: so for those
-                // the result is rax where the thread resumes. cpu_view at a
-                // position shows the thread that runs the next instruction.
-                // Only for those, as a view costs about a millisecond.
+                // A syscall that blocks is recorded with the status its
+                // handler gave at once, though its thread resumes with the
+                // real one in rax: STATUS_TIMEOUT for an expired wait
+                // (recorded as STATUS_SUCCESS), the final status of a read
+                // the handler first answered STATUS_PENDING. The result is
+                // what the program saw, rax where the thread resumes (if an
+                // APC or an exception is delivered first, the dispatcher's).
+                // The recording keeps it for every syscall from 0858eb46 on.
                 const std::optional<std::string_view> name = t.syscall_name(e.id);
-                const bool may_block = name.has_value()
-                    && (name->find("Wait") != std::string_view::npos || name->find("Delay") != std::string_view::npos
-                     || name->find("RemoveIoCompletion") != std::string_view::npos);
-                if ( buf != nullptr && x.tid != 0 && may_block )
+                const size_t i = (size_t)(&e - v.data());
+                if ( i < regs.size() )
+                {
+                    if ( regs[i].resume_result.has_value() )
+                        x.result = *regs[i].resume_result;
+                }
+                // Older recordings: rebuilt with a cpu_view where the thread
+                // resumes (it shows the thread that runs the next
+                // instruction), at about a millisecond a view, so only for
+                // the syscalls that can block (a wait, a delay, a completion
+                // port) and those the handler left pending.
+                else if ( buf != nullptr && x.tid != 0
+                       && (e.result == 0x103 /* STATUS_PENDING */
+                        || (name.has_value()
+                         && (name->find("Wait") != std::string_view::npos
+                          || name->find("Delay") != std::string_view::npos
+                          || name->find("RemoveIoCompletion") != std::string_view::npos))) )
                 {
                     if ( std::optional<ttd::access_event> resume = t.next_instruction(e.step, x.tid) )
                     {
@@ -542,6 +559,38 @@ namespace idattd::sogen
                 {
                     size_t len = std::min(name->size(), sizeof(x.name) - 1);
                     memcpy(x.name, name->data(), len);
+                }
+                return x;
+            });
+        });
+    }
+
+    // The table the recording keeps beside its syscalls (0858eb46 and later),
+    // decoded when the trace opens, so this is a copy too.
+    int query_syscall_registers(ittd_backend *hb, ittd_syscall_regs *buf, size_t cap, size_t *out_count,
+                                int *out_truncated, const ittd_progress *)
+    {
+        backend_t *b = B(hb);
+        if ( b == nullptr )
+            return ITTD_E_BAD_ARG;
+        return guarded(b->error, [&]()
+        {
+            query_reader reader(b);
+            ttd::trace &t = reader.trace();
+            if ( !t.has_syscall_registers() )
+                throw coded_error(ITTD_E_UNSUPPORTED, "this recording was made without syscall registers");
+            std::span<const ttd::syscall_register_entry> v = t.syscall_registers();
+            set_truncated(out_truncated, v.size(), cap, buf != nullptr);
+            return fill(v, buf, cap, out_count, [&](const ttd::syscall_register_entry &e)
+            {
+                ittd_syscall_regs x{};
+                for ( size_t i = 0; i < 4; i++ )
+                    x.args[i] = e.arguments[i];
+                x.rsp = e.stack_pointer;
+                if ( e.resume_result.has_value() )
+                {
+                    x.resume_result = *e.resume_result;
+                    x.flags |= ITTD_SYSREGS_RESUME;
                 }
                 return x;
             });

@@ -4,4 +4,4 @@
 # ittd-probe passes against it (docs/building-the-sogen-backend.md), and check
 # the licensing note in docs/licensing.md again.
 repository=https://github.com/TTD-Club/sogen
-commit=0908dc17e53821d0e144e81a376457af11345fa3
+commit=0858eb460cf4d488335cb910c5ad42e0428ec522

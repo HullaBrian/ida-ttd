@@ -294,7 +294,7 @@ namespace idattd
                 where.push_back(calls[i].pos);
             std::vector<ittd_regs> regs;
             StageSink regs_stage(sink, 0, 30);
-            QueryResult rq = b->registers_at(where, &regs, &regs_stage);
+            QueryResult rq = syscall_registers(b, where, &regs, &regs_stage);
             if ( regs_stage.cancelled() || rq.cancelled )
             {
                 r.cancelled = true;

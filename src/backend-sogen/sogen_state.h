@@ -751,6 +751,8 @@ namespace idattd::sogen
                          int *out_truncated, const ittd_progress *progress);
     int query_syscalls(ittd_backend *hb, ittd_syscall *buf, size_t cap, size_t *out_count,
                        int *out_truncated, const ittd_progress *);
+    int query_syscall_registers(ittd_backend *hb, ittd_syscall_regs *buf, size_t cap, size_t *out_count,
+                                int *out_truncated, const ittd_progress *);
     int query_self_modifying(ittd_backend *hb, ittd_selfmod *buf, size_t cap, size_t *out_count,
                              int *out_truncated, const ittd_progress *progress);
     int query_access_heat_window(ittd_backend *hb, uint32_t page_shift, uint32_t slices,

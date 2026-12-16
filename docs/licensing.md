@@ -10,7 +10,12 @@ is Android-only and in the source archive only), 2026-11-11 for
 which changes 28 lines and keeps Unicorn's license files and terms; the
 PDB check below still finds only `minidump_cpp` and no flatbuffers), and
 2026-11-13 for `0908dc17` (a 9-line change to that Unicorn fork, nothing
-else). Not legal advice; where a
+else), and 2026-12-15 for `0858eb46` (the 2026-11-28 upstream sync: new
+`deps/curl` (curl license), `deps/raw_pdb` (BSD-2-Clause) and
+`deps/libmspack` (LGPL-2.1), used only by Sogen's analyzer for symbols, so
+in the source archive with their own license files and not in the DLL; the
+PDB check below finds none of them, only `minidump_cpp`, and no
+flatbuffers). Not legal advice; where a
 point is a reading rather than a fact, it says so.
 
 **In short:** ida-ttd is `Apache-2.0 OR GPL-2.0-only`, at the recipient's

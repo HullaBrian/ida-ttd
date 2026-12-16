@@ -151,6 +151,10 @@ namespace idattd::sogen
                               | ITTD_CAP_REVERSE_STEP | ITTD_CAP_BATCH_REGS;
             if ( t.has_syscalls() )
                 out->capabilities |= ITTD_CAP_SYSCALLS;
+            // Recorded at 0858eb46 and later: each syscall's argument
+            // registers and the rax its thread resumed with.
+            if ( t.has_syscalls() && t.has_syscall_registers() )
+                out->capabilities |= ITTD_CAP_SYSCALL_REGS;
             // Only offered when the recording holds the events the query
             // needs. A chunked recording names its event kinds in its
             // header; an older one would need a walk over every event to

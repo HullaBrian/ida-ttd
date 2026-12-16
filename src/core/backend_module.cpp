@@ -470,6 +470,8 @@ namespace idattd
         m_caps.replay_scans    = m_caps.replay_scans
                               && ITTD_HAS(m_api, query_strings) && ITTD_HAS(m_api, query_buffers);
         m_caps.byte_search     = ITTD_HAS(m_api, query_byte_search);
+        m_caps.syscall_regs    = m_caps.syscall_regs && m_caps.syscalls
+                              && ITTD_HAS(m_api, query_syscall_registers);
         // The header promises prepare() is called only when the bit is set,
         // so a backend may leave the entry filled but meaningless for a
         // recording that needs no preparation.
@@ -678,6 +680,19 @@ namespace idattd
                 out->reserve(v.size());
                 append_from_abi(v, out);
             });
+    }
+
+    QueryResult BackendModule::query_syscall_registers(std::vector<ittd_syscall_regs> *out,
+                                                       ProgressSink *progress)
+    {
+        DiagTimer diag_timer("backend.query_syscall_registers");
+        return run_count_query<ittd_syscall_regs>(this,
+            m_handle != nullptr && m_caps.syscall_regs && out != nullptr, progress,
+            [&](ittd_syscall_regs *b, size_t cap, size_t *n, int *trunc, const ittd_progress *p)
+            {
+                return m_api->query_syscall_registers(m_handle, b, cap, n, trunc, p);
+            },
+            [&](const std::vector<ittd_syscall_regs> &v) { out->insert(out->end(), v.begin(), v.end()); });
     }
 
     QueryResult BackendModule::query_self_modifying(std::vector<SelfModHit> *out, ProgressSink *progress)

@@ -1329,6 +1329,14 @@ int main(int argc, char **argv)
         api->query_syscalls(B, sc, n, &n, &trunc, NULL);
         clamp_count(&n, n_cap);
         printf("\nsyscalls: %zu, %.1f ms\n", n, now_ms() - t0);
+        {
+            /* A result left STATUS_PENDING is one the thread did not see: it
+               resumed with the final status (or the call was asynchronous). */
+            size_t pending = 0;
+            for ( k = 0; k < n; k++ )
+                pending += sc[k].result == 0x103;
+            printf("  %zu with result STATUS_PENDING\n", pending);
+        }
         for ( k = 0; k < n; k++ )
         {
             if ( sc[k].name[0] != '\0' )
@@ -1578,6 +1586,82 @@ int main(int argc, char **argv)
                 }
             }
         }
+        /* Recorded syscall registers (ABI 7, ITTD_CAP_SYSCALL_REGS): one set
+           per syscall, and at every syscall the four argument registers and
+           rsp that regs_at rebuilds. The resume result is rax where the
+           thread runs next: for a sampled call whose thread goes straight on
+           to the next instruction, rax one step on. The calls whose resume
+           result is not their result are listed (ITTD_PROBE_SYSREGS_ALL=1:
+           all of them, else the first 20). */
+        if ( (info.capabilities & ITTD_CAP_SYSCALL_REGS) != 0 && HAS(query_syscall_registers) )
+        {
+            ittd_syscall_regs *sr;
+            size_t m = 0, j, same = 0, with_resume = 0, differ = 0, stepped = 0, step_agree = 0;
+            int strunc = 0;
+            t0 = now_ms();
+            api->query_syscall_registers(B, NULL, 0, &m, &strunc, NULL);
+            sr = (ittd_syscall_regs *)calloc(m ? m : 1, sizeof(*sr));
+            api->query_syscall_registers(B, sr, m, &m, &strunc, NULL);
+            printf("\nsyscall registers: %zu, %.1f ms\n", m, now_ms() - t0);
+            check(m == n, "  one set of syscall registers per syscall");
+            if ( m == n && HAS(regs_at) )
+            {
+                ittd_position *ps = (ittd_position *)calloc(n ? n : 1, sizeof(*ps));
+                ittd_regs *rr = (ittd_regs *)calloc(n ? n : 1, sizeof(*rr));
+                for ( j = 0; j < n; j++ )
+                    ps[j] = sc[j].pos;
+                t0 = now_ms();
+                api->regs_at(B, ps, n, rr, NULL);
+                printf("  regs_at at the same %zu syscalls: %.1f ms\n", n, now_ms() - t0);
+                for ( j = 0; j < n; j++ )
+                {
+                    const ittd_regs *g = &rr[j];
+                    if ( (g->have & ITTD_REGS_GP) != 0
+                      && g->gp[ITTD_REG_R8 + 2] == sr[j].args[0] && g->gp[ITTD_REG_RDX] == sr[j].args[1]
+                      && g->gp[ITTD_REG_R8] == sr[j].args[2] && g->gp[ITTD_REG_R8 + 1] == sr[j].args[3]
+                      && g->gp[ITTD_REG_RSP] == sr[j].rsp )
+                        same++;
+                    else if ( n - same <= 5 )
+                        printf("  %s %s: recorded registers differ from regs_at\n", pos_text(sc[j].pos), sc[j].name);
+                }
+                check(same == n, "  recorded syscall registers agree with regs_at at every syscall");
+                free(ps);
+                free(rr);
+            }
+            for ( j = 0; j < m && j < n; j++ )
+            {
+                if ( (sr[j].flags & ITTD_SYSREGS_RESUME) == 0 )
+                    continue;
+                with_resume++;
+                if ( sr[j].resume_result != sc[j].result )
+                {
+                    if ( differ++ < 20 || getenv("ITTD_PROBE_SYSREGS_ALL") != NULL )
+                        printf("  resumed: %s tid %u %s: result %#llx, resumed with %#llx\n", pos_text(sc[j].pos),
+                               sc[j].tid, sc[j].name, (unsigned long long)sc[j].result,
+                               (unsigned long long)sr[j].resume_result);
+                }
+            }
+            printf("  %zu with a resume result, %zu of them not the result\n", with_resume, differ);
+            for ( j = 0; j < m && j < n; j += n / 64 + 1 )
+            {
+                ittd_regs r0, r1;
+                int stop = 0;
+                if ( (sr[j].flags & ITTD_SYSREGS_RESUME) == 0
+                  || api->cursor_seek(c, sc[j].pos) != ITTD_OK || api->cursor_regs(c, &r0) != ITTD_OK )
+                    continue;
+                api->nav_step(c, 1, &stop);
+                if ( api->cursor_regs(c, &r1) != ITTD_OK || r1.gp[ITTD_REG_RIP] != r0.gp[ITTD_REG_RIP] + 2 )
+                    continue;
+                stepped++;
+                if ( r1.gp[ITTD_REG_RAX] == sr[j].resume_result )
+                    step_agree++;
+            }
+            printf("  %zu of the sampled went straight on, %zu with rax the resume result\n", stepped, step_agree);
+            check(step_agree == stepped, "  a syscall's resume result is rax at its thread's next instruction");
+            free(sr);
+        }
+        else
+            printf("\nsyscall registers: not recorded\n");
         check((int)ordered, "  syscalls are in position order");
         check(n == 0 || named > 0, "  syscalls have names");
         check(at_syscall == sampled, "  rip at a syscall's position is a syscall instruction");

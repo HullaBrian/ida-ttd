@@ -170,6 +170,7 @@ namespace idattd
         if ( c.fork )             caps |= ITTD_CAP_FORK;
         if ( c.replay_scans )     caps |= ITTD_CAP_REPLAY_SCANS;
         if ( c.cheap_reads )      caps |= ITTD_CAP_CHEAP_READS;
+        if ( c.syscall_regs )     caps |= ITTD_CAP_SYSCALL_REGS;
         return caps;
     }
     inline Capabilities caps_from_abi(uint32_t c)
@@ -187,6 +188,7 @@ namespace idattd
         x.fork             = (c & ITTD_CAP_FORK) != 0;
         x.replay_scans     = (c & ITTD_CAP_REPLAY_SCANS) != 0;
         x.cheap_reads      = (c & ITTD_CAP_CHEAP_READS) != 0;
+        x.syscall_regs     = (c & ITTD_CAP_SYSCALL_REGS) != 0;
         return x;
     }
 

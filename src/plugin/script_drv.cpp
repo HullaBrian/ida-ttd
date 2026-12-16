@@ -115,7 +115,8 @@ namespace idattd
             .boolean("batch_regs", c.batch_regs)
             .boolean("reverse_step", c.reverse_step).boolean("exceptions", c.exceptions)
             .boolean("cheap_reads", c.cheap_reads).boolean("self_modifying", c.self_modifying)
-            .boolean("fork", c.fork).boolean("replay_scans", c.replay_scans);
+            .boolean("fork", c.fork).boolean("replay_scans", c.replay_scans)
+            .boolean("syscall_regs", c.syscall_regs);
         out.str("backend", b.id()).str("backend_name", ti.backend_name).str("path", g_drv.path)
            .str("main_module", ti.main_module).boolean("is64", ti.is64)
            .hex("fingerprint", ti.fingerprint)

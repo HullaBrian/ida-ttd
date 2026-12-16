@@ -63,6 +63,7 @@ namespace idattd::sogen
         a.query_strings      = query_strings;
         a.query_buffers      = query_buffers;
         a.query_byte_search  = query_byte_search;
+        a.query_syscall_registers = query_syscall_registers;
         a.query_access_heat  = query_access_heat;
         a.heat_slice_position = heat_slice_position;
         a.query_access_heat_window   = query_access_heat_window;

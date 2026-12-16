@@ -27,6 +27,59 @@ namespace idattd
         return qr.ran;
     }
 
+    QueryResult syscall_registers(ITraceBackend *b, const std::vector<Position> &where,
+                                  std::vector<ittd_regs> *out, ProgressSink *progress)
+    {
+        out->assign(where.size(), ittd_regs{});
+        std::vector<size_t> rebuild;
+        if ( b->capabilities().syscall_regs )
+        {
+            // Matched by position, as 'where' may be any of the calls. Both
+            // lists are copies the backend made when the recording opened.
+            std::vector<SyscallEvent> calls;
+            std::vector<ittd_syscall_regs> recorded;
+            const QueryResult qc = b->query_syscalls(&calls, nullptr);
+            const QueryResult qr = b->query_syscall_registers(&recorded, nullptr);
+            const bool have = qc.ran && !qc.cancelled && !qc.truncated
+                           && qr.ran && !qr.cancelled && !qr.truncated && calls.size() == recorded.size();
+            for ( size_t i = 0; i < where.size(); i++ )
+            {
+                auto it = !have ? calls.end()
+                        : std::lower_bound(calls.begin(), calls.end(), where[i],
+                                           [](const SyscallEvent &c, const Position &p) { return c.pos < p; });
+                if ( it == calls.end() || !(it->pos == where[i]) )
+                {
+                    rebuild.push_back(i);
+                    continue;
+                }
+                const ittd_syscall_regs &s = recorded[size_t(it - calls.begin())];
+                ittd_regs &r = (*out)[i];
+                for ( int a = 0; a < 4; a++ )
+                    r.gp[SYSCALL_ARG_REGS[a]] = s.args[a];
+                r.gp[ITTD_REG_RSP] = s.rsp;
+                r.have = ITTD_REGS_GP;
+            }
+        }
+        else
+        {
+            for ( size_t i = 0; i < where.size(); i++ )
+                rebuild.push_back(i);
+        }
+        QueryResult r;
+        r.ran = true;
+        if ( rebuild.empty() )
+            return r;
+        std::vector<Position> rest;
+        rest.reserve(rebuild.size());
+        for ( size_t i : rebuild )
+            rest.push_back(where[i]);
+        std::vector<ittd_regs> got;
+        r = b->registers_at(rest, &got, progress);
+        for ( size_t k = 0; k < rebuild.size() && k < got.size(); k++ )
+            (*out)[rebuild[k]] = got[k];
+        return r;
+    }
+
     //=======================================================================
     // Every syscall decoded, once
     //=======================================================================
@@ -85,7 +138,7 @@ namespace idattd
             std::vector<ittd_regs> regs;
             StageSink regs_stage(sink, 0, 10);
             auto t0 = std::chrono::steady_clock::now();
-            b->registers_at(where, &regs, &regs_stage);
+            syscall_registers(b, where, &regs, &regs_stage);
             st.t_regs = seconds_since(t0);
             if ( regs_stage.cancelled() )
             {
@@ -464,7 +517,7 @@ namespace idattd
         for ( size_t i = 0; i < count; i++ )
             where.push_back(calls[first + i].pos);
         std::vector<ittd_regs> regs;
-        backend->registers_at(where, &regs, nullptr);
+        syscall_registers(backend, where, &regs, nullptr);
         out->resize(count);
         for ( size_t i = 0; i < count && i < regs.size(); i++ )
         {
@@ -499,7 +552,7 @@ namespace idattd
         {
             QueryResult r;
             r.ran = true;
-            b->registers_at(where, &regs, sink);
+            syscall_registers(b, where, &regs, sink);
             r.cancelled = sink != nullptr && sink->cancelled();
             return r;
         });
