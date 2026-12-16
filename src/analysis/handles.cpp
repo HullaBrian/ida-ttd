@@ -310,8 +310,10 @@ namespace idattd
             }
 
             BatchedMemory mem;
-            Reader rd(wide);
-            auto arg = [&](const ittd_regs &g, int n) -> uint64_t
+            // Each call reads through a Reader of its own: visits may come
+            // from several threads at once.
+            const size_t ptr_size = wide ? 8 : 4;
+            auto arg_of = [wide](Reader &rd, const ittd_regs &g, int n) -> uint64_t
             {
                 if ( wide )
                 {
@@ -349,13 +351,14 @@ namespace idattd
             std::vector<OutSlot> slots;
             std::vector<Pending> per_call(idx.size());
             std::vector<char>    made(idx.size(), 0);
-            // One call, decoded afresh each round (decode_in_rounds runs it
-            // again once the memory it missed has been fetched).
-            auto decode_call = [&](size_t k)
+            // One call, read at the call through 'rd': in a visit, or afresh
+            // each round (decode_in_rounds runs it again once the memory it
+            // missed has been fetched).
+            auto decode_call = [&](size_t k, Reader &rd)
             {
                 const SyscallEvent &sc = calls[idx[k]];
                 const ittd_regs &g = regs[k];
-                rd.use(mem.reader(sc.pos));
+                auto arg = [&](const ittd_regs &gg, int n) { return arg_of(rd, gg, n); };
                 auto add_slot = [&](uint64_t addr, uint64_t *where, uint64_t *before) -> int
                 {
                     *where  = addr;
@@ -445,7 +448,65 @@ namespace idattd
             for ( size_t k = 0; k < idx.size(); k++ )
                 if ( k < regs.size() && (regs[k].have & ITTD_REGS_GP) != 0 )
                     with_regs.push_back(k);
-            if ( !decode_in_rounds(mem, b, sink, with_regs, decode_call, 30, 60) )
+
+            // Where the backend can visit positions, each call is read once at
+            // the call (every pointer followed there) and its handles one
+            // position on, in one visit: on Sogen one pass of the recording's
+            // writes for all of them, where the rounds below pay a pass per
+            // level of pointers and another for the handles. The values read
+            // one on are kept for when the backend has no out-value search.
+            std::vector<std::optional<uint64_t>> after1(idx.size()), after2(idx.size());
+            bool visited = false;
+            {
+                std::vector<Position> at, next;
+                at.reserve(with_regs.size());
+                next.reserve(with_regs.size());
+                for ( size_t k : with_regs )
+                {
+                    at.push_back(calls[idx[k]].pos);
+                    next.push_back(calls[idx[k]].name == "NtClose"
+                                   ? Position::none() : b->position_add(calls[idx[k]].pos, 1));
+                }
+                StageSink visit_stage(sink, 30, 60);
+                const QueryResult vr = b->visit_positions(at, &next,
+                    [&](size_t i, int phase, const ITraceBackend::VisitRead &read)
+                {
+                    const size_t k = with_regs[i];
+                    Reader own(wide);
+                    own.use([&read](uint64_t addr, void *buf, size_t size) { return read(addr, buf, size); });
+                    if ( phase == 0 )
+                    {
+                        decode_call(k, own);
+                        return;
+                    }
+                    const Pending &p = per_call[k];
+                    auto value = [&](uint64_t addr) -> std::optional<uint64_t>
+                    {
+                        uint64_t v = 0;
+                        if ( addr == 0 || !own.read(addr, &v, own.ptr_size()) )
+                            return std::nullopt;
+                        return v;
+                    };
+                    after1[k] = value(p.out_addr);
+                    after2[k] = value(p.out2_addr);
+                }, &visit_stage);
+                if ( vr.ran )
+                {
+                    if ( vr.cancelled )
+                    {
+                        r.cancelled = true;
+                        return r;
+                    }
+                    visited = true;
+                }
+            }
+            if ( !visited && !decode_in_rounds(mem, b, sink, with_regs, [&](size_t k)
+                 {
+                     const SyscallEvent &sc = calls[idx[k]];
+                     Reader own(wide);
+                     own.use(mem.reader(sc.pos));
+                     decode_call(k, own);
+                 }, 30, 60) )
             {
                 r.cancelled = true;
                 return r;
@@ -461,10 +522,12 @@ namespace idattd
                 s.addr   = (ea_t)addr;
                 s.before = before;
                 s.tid    = sc.tid;
-                s.width  = (uint32_t)rd.ptr_size();
+                s.width  = (uint32_t)ptr_size;
                 slots.push_back(s);
                 return (int)slots.size() - 1;
             };
+            // What the visits read in each slot one position on, by slot.
+            std::vector<std::optional<uint64_t>> visited_values;
             for ( size_t k = 0; k < idx.size(); k++ )
             {
                 if ( !made[k] )
@@ -472,14 +535,24 @@ namespace idattd
                 Pending &p = per_call[k];
                 const SyscallEvent &sc = calls[idx[k]];
                 p.slot  = p.slot  >= 0 ? number_slot(sc, p.out_addr, p.out_before) : -1;
+                if ( p.slot >= 0 )
+                    visited_values.push_back(after1[k]);
                 p.slot2 = p.slot2 >= 0 ? number_slot(sc, p.out2_addr, p.out2_before) : -1;
+                if ( p.slot2 >= 0 )
+                    visited_values.push_back(after2[k]);
                 pend.push_back(std::move(p));
             }
 
             // ---- 2: the handles the calls wrote back ---------------------------
             std::vector<std::optional<uint64_t>> values;
             StageSink outs_stage(sink, 60, 100);
-            if ( !b->query_out_values(slots, &values, &outs_stage) )
+            const bool searched = b->query_out_values(slots, &values, &outs_stage);
+            if ( !searched && visited )
+            {
+                // Read one position after each call during the visits.
+                values = std::move(visited_values);
+            }
+            else if ( !searched )
             {
                 // The backend has the kernel's writes where they happen: read
                 // the slot one position after the call, batched like the rest.
@@ -493,6 +566,7 @@ namespace idattd
                 }
                 decode_in_rounds(mem, b, &outs_stage, all, [&](size_t i)
                 {
+                    Reader rd(wide);
                     rd.use(mem.reader(one_on[i]));
                     uint64_t v = 0;
                     if ( rd.read(slots[i].addr, &v, rd.ptr_size()) )
