@@ -71,6 +71,7 @@ namespace idattd::sogen
         a.scan_notice        = scan_notice;
         a.regs_at            = regs_at;
         a.read_memory_at     = read_memory_at;
+        a.visit_positions    = visit_positions;
         a.query_instructions = query_instructions;
         a.position_add       = position_add;
         a.query_frame_entry  = query_frame_entry;

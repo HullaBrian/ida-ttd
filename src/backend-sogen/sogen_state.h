@@ -29,7 +29,7 @@
 //                       network gate, and the emulators everything replays in
 //  - sogen_fork.cpp     forks, writing a recording, record_program
 //  - sogen_scans.cpp    replay scans, scans of the recorded writes, the byte
-//                       search, read_memory_at
+//                       search, read_memory_at and visit_positions
 //  - sogen_backend.cpp  the ABI table and the export
 //
 // Only the emulator, fork and scans files include Sogen's emulator.
@@ -789,6 +789,8 @@ namespace idattd::sogen
     // sogen_scans.cpp
     int read_memory_at(ittd_backend *hb, const ittd_mem_read *reads, size_t count,
                        uint8_t *buf, uint8_t *known, const ittd_progress *progress);
+    int visit_positions(ittd_backend *hb, const ittd_position *at, const ittd_position *after, size_t count,
+                        ittd_visit_fn fn, void *ud, const ittd_progress *progress);
     int query_strings(ittd_backend *hb, const ittd_fork_settings *settings, uint32_t min_length,
                       ittd_string_hit *buf, size_t cap, size_t *out_count,
                       int *out_truncated, const ittd_progress *progress);

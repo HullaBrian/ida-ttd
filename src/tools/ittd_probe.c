@@ -1540,6 +1540,30 @@ int main(int argc, char **argv)
                                nr, t1, nr ? t1 / (double)nr : 0.0, vrc, vb.visits, vb.afters);
                         check(vrc == ITTD_OK && (size_t)vb.visits == nr && bad == 0,
                               "  visit_positions reads what read_memory_at does");
+                        /* The visits one on read what read_memory_at reads
+                           there: the decoder takes a call's results from
+                           them. */
+                        if ( vb.afters != 0 )
+                        {
+                            ittd_mem_read *rd2 = (ittd_mem_read *)calloc(nr, sizeof(*rd2));
+                            uint8_t *buf2 = (uint8_t *)calloc(nr * 256, 1), *kn2 = (uint8_t *)calloc(nr * 256, 1);
+                            size_t bad2 = 0;
+                            for ( j = 0; j < nr; j++ )
+                            {
+                                rd2[j] = rd[j];
+                                rd2[j].pos = nx[j];
+                            }
+                            api->read_memory_at(B, rd2, nr, buf2, kn2, NULL);
+                            for ( j = 0; j < nr * 256; j++ )
+                                if ( vb.after_known[j] && kn2[j] != ITTD_KNOWN_NO && vb.after[j] != buf2[j] )
+                                {
+                                    bad2++;
+                                    break;
+                                }
+                            check((size_t)vb.afters == nr && bad2 == 0,
+                                  "  visit_positions one on reads what read_memory_at does there");
+                            free(rd2); free(buf2); free(kn2);
+                        }
                         free(nx); free(ps2); free(vb.at); free(vb.after); free(vb.at_known); free(vb.after_known);
                     }
 

@@ -266,14 +266,14 @@ namespace idattd::sogen
         }
     };
 
-    // ittd_backend_api::read_memory_at: many reads, each at its own position,
-    // in one forward pass over the recording's writes instead of a cursor
-    // seek and read per position. A cursor read at a position walks back from
-    // it to the writes there, which for the stack pages a syscall decoder
-    // reads is a fresh walk per syscall (about 6 ms each: 35 s for the 5,599
-    // syscalls of a test recording). Here each page is read once, where it is
-    // first needed, and kept up to date by applying the writes that follow,
-    // as the string scan does (ShadowMemory).
+    // A forward pass over the recording's writes, which read_memory_at and
+    // visit_positions share, instead of a cursor seek and read per position.
+    // A cursor read at a position walks back from it to the writes there,
+    // which for the stack pages a syscall decoder reads is a fresh walk per
+    // syscall (about 6 ms each: 35 s for the 5,599 syscalls of a test
+    // recording). Here each page is read once, where it is first needed, and
+    // kept up to date by applying the writes that follow, as the string scan
+    // does (ShadowMemory).
     //
     // Exact only with checkpoint memory, where a position's bytes are the
     // latest write or host write before it, else the checkpoint's: a pass of
@@ -281,6 +281,134 @@ namespace idattd::sogen
     // and executions, which the pass would not see, so such a recording is
     // refused (ITTD_E_UNSUPPORTED) and the core reads per position as
     // before. MMIO pages, which no write describes, are read directly.
+    class ForwardPass
+    {
+    public:
+        // The pass's own readers: one for the events, one for memory_at, so
+        // neither disturbs the other (as scan_recorded_writes).
+        ForwardPass(const std::filesystem::path &path, std::vector<std::pair<uint64_t, uint64_t>> mmio)
+            : m_events(open_forward_trace(path)), m_memory(open_forward_trace(path)), m_shadow(*m_memory),
+              m_mmio(std::move(mmio))
+        {
+        }
+
+        ttd::trace &events() { return *m_events; }
+
+        // Calls visit(k) for each of 'stops' (positions, ascending) once
+        // memory stands as memory_at shows it there: after the instruction at
+        // the position. Stops as soon as every one is visited.
+        void run(const std::vector<uint64_t> &stops, const std::function<void(size_t)> &visit,
+                 const ttd::operation_control &ctl)
+        {
+            size_t next = 0;
+            // Every stop before 'limit' (all of them for UINT64_MAX): the
+            // writes at or before it are applied by now.
+            auto answer = [&](uint64_t limit)
+            {
+                for ( ; next < stops.size() && stops[next] < limit; next++ )
+                    visit(next);
+            };
+
+            ttd::trace &t = *m_events;
+            std::span<const ttd::mapping_change> maps =
+                t.has_mapping_changes() ? t.mapping_changes() : std::span<const ttd::mapping_change>();
+            size_t next_map = 0;
+            const uint64_t kinds = (uint64_t)ttd::access_kind::write | (uint64_t)ttd::access_kind::host_write;
+            const uint64_t total_events = std::max<uint64_t>(t.metadata().event_count, 1);
+            ttd::event_reader reader(t, 0);
+            uint64_t seen = 0;
+            while ( next < stops.size() )
+            {
+                std::optional<ttd::access_event> ev = reader.next(kinds);
+                if ( !ev )
+                    break;
+                const uint64_t number = reader.last_number();
+                if ( (++seen & 0xFFFF) == 0 )
+                {
+                    ctl.check();
+                    ctl.report(number, total_events);
+                }
+                // Mapping changes up to this event drop what the pages held.
+                // The stops before each change are visited first: a page
+                // fetched again for one of them would show the memory before
+                // the change, and the stops after it would then read that.
+                // Never past this event's step, whose writes are not applied
+                // yet.
+                while ( next_map < maps.size() && maps[next_map].event_number <= number )
+                {
+                    const ttd::mapping_change &m = maps[next_map++];
+                    answer(std::min(m.step, ev->step));
+                    m_shadow.drop(m.address, m.size);
+                }
+                // The stops before this write's instruction see everything up
+                // to and including their own.
+                answer(ev->step);
+                if ( ev->size == 0 )
+                    continue;
+                std::vector<std::byte> data = t.access_data(*ev);
+                if ( data.size() != ev->size )
+                    continue;
+                m_shadow.apply(ev->address, reinterpret_cast<const uint8_t *>(data.data()), data.size());
+            }
+            while ( next_map < maps.size() )
+            {
+                const ttd::mapping_change &m = maps[next_map++];
+                answer(m.step);
+                m_shadow.drop(m.address, m.size);
+            }
+            answer(UINT64_MAX);
+        }
+
+        // [addr, addr + n) at 'pos', the stop being visited, as
+        // cursor_read_memory answers: out[i] the byte and known[i] 1 where it
+        // is mapped, else 0 and 0.
+        void read(uint64_t pos, uint64_t addr, size_t n, uint8_t *out, uint8_t *known)
+        {
+            if ( !in_mmio(addr, addr + n) )
+            {
+                m_shadow.read_known(addr, n, out, known, pos);
+                return;
+            }
+            std::vector<std::optional<uint8_t>> v = m_memory->memory_at(pos, addr, n);
+            for ( size_t k = 0; k < n; k++ )
+            {
+                const bool have = k < v.size() && v[k].has_value();
+                out[k]   = have ? *v[k] : 0;
+                known[k] = have ? 1 : 0;
+            }
+        }
+
+    private:
+        std::unique_ptr<ttd::trace> m_events;
+        std::unique_ptr<ttd::trace> m_memory;
+        ShadowMemory m_shadow;
+        std::vector<std::pair<uint64_t, uint64_t>> m_mmio;
+
+        bool in_mmio(uint64_t lo, uint64_t hi) const
+        {
+            for ( const auto &[mlo, mhi] : m_mmio )
+                if ( lo < mhi && mlo < hi )
+                    return true;
+            return false;
+        }
+    };
+
+    // The MMIO ranges a forward pass reads directly; false (and the error set)
+    // when the recording has no checkpoint memory, which the pass needs.
+    static bool forward_pass_mmio(backend_t *b, const char *query, std::vector<std::pair<uint64_t, uint64_t>> *mmio)
+    {
+        std::lock_guard<std::mutex> lock(b->mtx);
+        if ( !b->trace->has_checkpoint_memory() )
+        {
+            b->error.set(std::string(query) + " needs checkpoint memory; read per position instead");
+            return false;
+        }
+        *mmio = b->mmio;
+        return true;
+    }
+
+    // ittd_backend_api::read_memory_at: many reads, each at its own position,
+    // in one forward pass.
     int read_memory_at(ittd_backend *hb, const ittd_mem_read *reads, size_t count,
                        uint8_t *buf, uint8_t *known, const ittd_progress *progress)
     {
@@ -290,23 +418,11 @@ namespace idattd::sogen
         return guarded(b->error, [&]()
         {
             std::vector<std::pair<uint64_t, uint64_t>> mmio;
-            {
-                std::lock_guard<std::mutex> lock(b->mtx);
-                if ( !b->trace->has_checkpoint_memory() )
-                {
-                    b->error.set("read_memory_at needs checkpoint memory; read per position instead");
-                    return ITTD_E_UNSUPPORTED;
-                }
-                mmio = b->mmio;
-            }
+            if ( !forward_pass_mmio(b, "read_memory_at", &mmio) )
+                return ITTD_E_UNSUPPORTED;
             if ( count == 0 )
                 return ITTD_OK;
-
-            // The pass's own readers: one for the events, one for memory_at,
-            // so neither disturbs the other (as scan_recorded_writes).
-            std::unique_ptr<ttd::trace> t = open_forward_trace(b->path);
-            std::unique_ptr<ttd::trace> mem_trace = open_forward_trace(b->path);
-            ShadowMemory shadow(*mem_trace);
+            ForwardPass pass(b->path, std::move(mmio));
 
             struct Item
             {
@@ -321,94 +437,110 @@ namespace idattd::sogen
                     continue;
                 memset(known + reads[i].offset, 0, (size_t)reads[i].size);
                 Item it;
-                if ( !resolve(*t, reads[i].pos, &it.pos) )
+                if ( !resolve(pass.events(), reads[i].pos, &it.pos) )
                     continue;           // not a position: stays unknown
                 it.index = i;
                 items.push_back(it);
             }
             std::stable_sort(items.begin(), items.end(), [](const Item &x, const Item &y) { return x.pos < y.pos; });
+            std::vector<uint64_t> stops(items.size());
+            for ( size_t k = 0; k < items.size(); k++ )
+                stops[k] = items[k].pos;
 
-            auto in_mmio = [&](uint64_t lo, uint64_t hi)
+            pass.run(stops, [&](size_t k)
             {
-                for ( const auto &[mlo, mhi] : mmio )
-                    if ( lo < mhi && mlo < hi )
-                        return true;
-                return false;
-            };
-            size_t next = 0;
-            // Every read at a position before 'limit' (all of them for
-            // UINT64_MAX): the writes at or before it are applied by now.
-            auto answer = [&](uint64_t limit)
-            {
-                for ( ; next < items.size() && items[next].pos < limit; next++ )
-                {
-                    const ittd_mem_read &r = reads[items[next].index];
-                    uint8_t *out = buf + r.offset;
-                    uint8_t *kn  = known + r.offset;
-                    if ( in_mmio(r.addr, r.addr + r.size) )
-                    {
-                        std::vector<std::optional<uint8_t>> v = mem_trace->memory_at(items[next].pos, r.addr, r.size);
-                        for ( size_t k = 0; k < (size_t)r.size; k++ )
-                        {
-                            const bool have = k < v.size() && v[k].has_value();
-                            out[k] = have ? *v[k] : 0;
-                            kn[k]  = have ? 1 : 0;
-                        }
-                        continue;
-                    }
-                    shadow.read_known(r.addr, (size_t)r.size, out, kn, items[next].pos);
-                }
-            };
+                const ittd_mem_read &r = reads[items[k].index];
+                pass.read(items[k].pos, r.addr, (size_t)r.size, buf + r.offset, known + r.offset);
+            }, control(progress));
+            return ITTD_OK;
+        });
+    }
 
-            std::span<const ttd::mapping_change> maps =
-                t->has_mapping_changes() ? t->mapping_changes() : std::span<const ttd::mapping_change>();
-            size_t next_map = 0;
-            const uint64_t kinds = (uint64_t)ttd::access_kind::write | (uint64_t)ttd::access_kind::host_write;
-            const uint64_t total_events = std::max<uint64_t>(t->metadata().event_count, 1);
-            const ttd::operation_control ctl = control(progress);
-            ttd::event_reader reader(*t, 0);
-            uint64_t seen = 0;
-            while ( next < items.size() )
+    // ittd_backend_api::visit_positions: every visit in one forward pass, with
+    // 'fn' called while the pass stands at the visit's position. A reader that
+    // follows pointers (a syscall's arguments to a structure to a string)
+    // then costs one pass, where read_memory_at costs one per level of
+    // pointers and another for the results read just after each call. 'fn'
+    // runs on this thread, in position order, a visit's phase 1 after its
+    // phase 0.
+    int visit_positions(ittd_backend *hb, const ittd_position *at, const ittd_position *after, size_t count,
+                        ittd_visit_fn fn, void *ud, const ittd_progress *progress)
+    {
+        backend_t *b = B(hb);
+        if ( b == nullptr || fn == nullptr || (count != 0 && at == nullptr) )
+            return ITTD_E_BAD_ARG;
+        return guarded(b->error, [&]()
+        {
+            std::vector<std::pair<uint64_t, uint64_t>> mmio;
+            if ( !forward_pass_mmio(b, "visit_positions", &mmio) )
+                return ITTD_E_UNSUPPORTED;
+            if ( count == 0 )
+                return ITTD_OK;
+            ForwardPass pass(b->path, std::move(mmio));
+
+            struct Visit
             {
-                std::optional<ttd::access_event> ev = reader.next(kinds);
-                if ( !ev )
-                    break;
-                const uint64_t number = reader.last_number();
-                if ( (++seen & 0xFFFF) == 0 )
-                {
-                    ctl.check();
-                    ctl.report(number, total_events);
-                }
-                // Mapping changes up to this event drop what the pages held.
-                // The reads before each change are answered first: a page
-                // fetched again for one of them would show the memory before
-                // the change, and the reads after it would then be answered
-                // from that. Never past this event's step, whose writes are
-                // not applied yet.
-                while ( next_map < maps.size() && maps[next_map].event_number <= number )
-                {
-                    const ttd::mapping_change &m = maps[next_map++];
-                    answer(std::min(m.step, ev->step));
-                    shadow.drop(m.address, m.size);
-                }
-                // The reads before this write's instruction see everything up
-                // to and including their own (memory_at's "after the
-                // instruction at the position").
-                answer(ev->step);
-                if ( ev->size == 0 )
-                    continue;
-                std::vector<std::byte> data = t->access_data(*ev);
-                if ( data.size() != ev->size )
-                    continue;
-                shadow.apply(ev->address, reinterpret_cast<const uint8_t *>(data.data()), data.size());
-            }
-            while ( next_map < maps.size() )
+                uint64_t pos = 0;
+                size_t   index = 0;
+                int      phase = 0;
+            };
+            std::vector<Visit> visits;
+            visits.reserve(after != nullptr ? 2 * count : count);
+            for ( size_t i = 0; i < count; i++ )
             {
-                const ttd::mapping_change &m = maps[next_map++];
-                answer(m.step);
-                shadow.drop(m.address, m.size);
+                uint64_t pos = 0, later = 0;
+                if ( !resolve(pass.events(), at[i], &pos) )
+                    continue;
+                visits.push_back(Visit{ pos, i, 0 });
+                // An 'after' before its visit would have to be made first,
+                // which the pass cannot do; the decoder only steps forward.
+                if ( after != nullptr && resolve(pass.events(), after[i], &later) && later >= pos )
+                    visits.push_back(Visit{ later, i, 1 });
             }
-            answer(UINT64_MAX);
+            std::stable_sort(visits.begin(), visits.end(), [](const Visit &x, const Visit &y)
+            {
+                return x.pos != y.pos ? x.pos < y.pos : x.phase < y.phase;
+            });
+            std::vector<uint64_t> stops(visits.size());
+            for ( size_t k = 0; k < visits.size(); k++ )
+                stops[k] = visits[k].pos;
+
+            struct ReadContext
+            {
+                ForwardPass *pass;
+                uint64_t pos;
+            };
+            // As the Microsoft backend's visit reads: buf zeroed, then the
+            // bytes, returning how many leading ones are known. Nothing may
+            // unwind into the caller's callback.
+            const ittd_read_fn read = [](void *ctx, uint64_t addr, void *buf, size_t size) -> size_t
+            {
+                if ( buf == nullptr || size == 0 )
+                    return 0;
+                memset(buf, 0, size);
+                if ( addr + size < addr )
+                    size = (size_t)(0 - addr);
+                try
+                {
+                    const ReadContext &rc = *static_cast<const ReadContext *>(ctx);
+                    std::vector<uint8_t> known(size);
+                    rc.pass->read(rc.pos, addr, size, static_cast<uint8_t *>(buf), known.data());
+                    size_t n = 0;
+                    while ( n < size && known[n] != 0 )
+                        n++;
+                    return n;
+                }
+                catch ( ... )
+                {
+                    memset(buf, 0, size);
+                    return 0;
+                }
+            };
+            pass.run(stops, [&](size_t k)
+            {
+                ReadContext ctx{ &pass, visits[k].pos };
+                fn(ud, visits[k].index, visits[k].phase, read, &ctx);
+            }, control(progress));
             return ITTD_OK;
         });
     }

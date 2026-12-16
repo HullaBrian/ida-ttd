@@ -169,14 +169,14 @@ namespace idattd
                 return g;
             };
 
-            // Where the backend can visit positions (Microsoft TTD), each call
-            // is read once: its arguments at the call, every pointer followed
-            // there, then just after it (a short step of the same cursor) the
-            // reads its results take, recorded and replayed once the
-            // out-value search below is done. The batched reads instead pay a
-            // round of seeks per level of pointers, and another for the
-            // results: 55 s for test-sample.run's 2,232 syscalls. Others keep
-            // the rounds (Sogen answers a batch in one pass of the recording).
+            // Where the backend can visit positions, each call is read once:
+            // its arguments at the call, every pointer followed there, then
+            // just after it the reads its results take, recorded and replayed
+            // once the out-value search below is done. The batched reads
+            // instead pay a round per level of pointers, and another for the
+            // results: on Microsoft TTD a round of seeks each, 55 s for
+            // test-sample.run's 2,232 syscalls; on Sogen a pass of the
+            // recording's writes each, where its visits are one pass for all.
             using ReadKey  = std::pair<uint64_t, size_t>;
             using ReadMemo = std::map<ReadKey, std::pair<std::vector<uint8_t>, size_t>>;
             std::vector<ReadMemo> after_reads(dc.size());
