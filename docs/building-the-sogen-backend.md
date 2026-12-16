@@ -320,6 +320,13 @@ the same syscalls takes 4.0 to 6.7 s there (10.8 s cold). A recording
 without the section decodes as before (`t_regs` 4.2 s on the 2026-11-15
 test-sample) and gives the same rows.
 
+With `visit_positions` (1694bc2, 2026-12-16) the decoder reads memory in
+one pass instead of six (5 rounds of arguments, 3 of results, 6 fetches):
+test-sample decodes in 3.0 s warm, against 13.5 s the same day with
+rounds, with every row the same. The 2026-11-15 test-sample, which has no
+recorded registers, takes 10.9 s (7.2 s of it registers, cold) and gives
+the old build's rows.
+
 Run on 2026-11-12 against `154088cc`, and again 2026-11-13 against `0908dc17` (same results), Release, on the `ttd-traces`
 recordings made that day with Sogen's analyzer (host mode, test-sample with
 the network live and `--root-mode rw`): 0 checks failed. The 2026-11-11
