@@ -150,6 +150,20 @@ static uint64_t rip_at(ittd_cursor *c, ittd_position p)
     return r.gp[ITTD_REG_RIP];
 }
 
+/* x86 (WoW64): the return address on top of the stack at a syscall's
+   position, which is WoW64's transition: where the stub called it from, and
+   where the kernel's answer comes back. ITTD_BADADDR when it cannot be read. */
+static uint64_t x86_syscall_return(ittd_cursor *c, ittd_position at)
+{
+    ittd_regs r;
+    uint8_t b[4], k[4];
+    size_t got = 0;
+    if ( api->cursor_seek(c, at) != ITTD_OK || api->cursor_regs(c, &r) != ITTD_OK
+      || api->cursor_read_memory(c, (uint32_t)r.gp[ITTD_REG_RSP], b, k, 4, &got) != ITTD_OK || got != 4 )
+        return ITTD_BADADDR;
+    return (uint64_t)b[0] | ((uint64_t)b[1] << 8) | ((uint64_t)b[2] << 16) | ((uint64_t)b[3] << 24);
+}
+
 /* Count-then-fill into a fresh array of 'size'-byte elements. */
 static void *query_all(int (*count_fill)(void *buf, size_t cap, size_t *n), size_t size, size_t *n)
 {
@@ -1349,34 +1363,59 @@ int main(int argc, char **argv)
             printf("  %s  tid %u  %#x %s -> %#llx\n", pos_text(sc[k].pos), sc[k].tid, sc[k].number,
                    sc[k].name, (unsigned long long)sc[k].result);
         /* At a syscall's position the next instruction is the syscall itself.
-           Sampled across the list, as each one is a seek. */
+           On x86 (WoW64) the position is WoW64's transition, which the stub
+           reached with 'call edx': the return address on top of the stack
+           is just past that call, and is where the kernel's answer comes
+           back. Sampled across the list, as each one is a seek. */
         for ( k = 0; k < n; k += n / 64 + 1 )
         {
             uint8_t code[2] = { 0, 0 }, kn[2] = { 0, 0 };
             size_t got = 0;
             uint64_t rip = rip_at(c, sc[k].pos);
             sampled++;
+            if ( !info.is64 )
+            {
+                /* call edx (FF D2), or call [Wow64Transition] (FF 15 imm32). */
+                uint8_t call6[6], kn6[6];
+                const uint64_t ret = x86_syscall_return(c, sc[k].pos);
+                if ( ret != ITTD_BADADDR && ret >= 6
+                  && api->cursor_read_memory(c, ret - 6, call6, kn6, 6, &got) == ITTD_OK && got == 6
+                  && ((call6[4] == 0xFF && call6[5] == 0xD2) || (call6[0] == 0xFF && call6[1] == 0x15)) )
+                    at_syscall++;
+                else if ( sampled - at_syscall <= 3 )
+                    printf("  %s %s: no return past a call to the transition on the stack (rip %#llx)\n",
+                           pos_text(sc[k].pos), sc[k].name, (unsigned long long)rip);
+                continue;
+            }
             if ( rip != ITTD_BADADDR
               && api->cursor_read_memory(c, rip, code, kn, 2, &got) == ITTD_OK
               && got == 2 && code[0] == 0x0F && code[1] == 0x05 )
                 at_syscall++;
         }
-        printf("  %zu named, %zu of %zu sampled at a syscall instruction\n", named, at_syscall, sampled);
+        printf("  %zu named, %zu of %zu sampled at a syscall instruction%s\n", named, at_syscall, sampled,
+               info.is64 ? "" : " (x86: WoW64's transition, called from a stub)");
         {
             /* One step on from a syscall the kernel has returned: rax there is its result.
-               (Not for the few that never come back, like NtContinue.) */
+               (Not for the few that never come back, like NtContinue.) On x86
+               the step lands on the return into the stub, with the result in
+               eax. */
             size_t came_back = 0, agree = 0;
             for ( k = 0; k < n; k += n / 64 + 1 )
             {
                 ittd_regs r0, r1;
                 int stop = 0;
+                uint64_t back;
                 if ( api->cursor_seek(c, sc[k].pos) != ITTD_OK || api->cursor_regs(c, &r0) != ITTD_OK )
                     continue;
+                back = info.is64 ? r0.gp[ITTD_REG_RIP] + 2 : x86_syscall_return(c, sc[k].pos);
+                if ( back == ITTD_BADADDR || api->cursor_seek(c, sc[k].pos) != ITTD_OK )
+                    continue;
                 api->nav_step(c, 1, &stop);
-                if ( api->cursor_regs(c, &r1) != ITTD_OK || r1.gp[ITTD_REG_RIP] != r0.gp[ITTD_REG_RIP] + 2 )
+                if ( api->cursor_regs(c, &r1) != ITTD_OK || r1.gp[ITTD_REG_RIP] != back )
                     continue;
                 came_back++;
-                if ( r1.gp[ITTD_REG_RAX] == sc[k].result )
+                if ( info.is64 ? r1.gp[ITTD_REG_RAX] == sc[k].result
+                               : (uint32_t)r1.gp[ITTD_REG_RAX] == (uint32_t)sc[k].result )
                     agree++;
                 else
                     printf("  %s %s: result %#llx, rax after %#llx\n", pos_text(sc[k].pos), sc[k].name,
@@ -1732,8 +1771,9 @@ int main(int argc, char **argv)
         check(at_syscall == sampled, "  rip at a syscall's position is a syscall instruction");
 
         /* The handles NtOpen* / NtCreate* wrote back (their first argument,
-           r10), as query_out_values recovers them: a handle is a small
-           multiple of four. */
+           r10; the token calls take the process or thread first and return
+           the token further on), as query_out_values recovers them: a handle
+           is a small multiple of four. */
         if ( info.is64 && offsetof(ittd_backend_api, query_out_values) + sizeof(api->query_out_values) <= api->size
           && api->query_out_values != NULL )
         {
@@ -1744,13 +1784,21 @@ int main(int argc, char **argv)
             for ( k = 0; k < n && m < 64; k++ )
             {
                 ittd_regs rr;
+                int reg = 10;   /* r10 */
+                if ( strcmp(sc[k].name, "NtOpenProcessToken") == 0 )
+                    reg = ITTD_REG_R8;
+                else if ( strcmp(sc[k].name, "NtOpenProcessTokenEx") == 0
+                       || strcmp(sc[k].name, "NtOpenThreadToken") == 0 )
+                    reg = ITTD_REG_R8 + 1;  /* r9 */
+                else if ( strcmp(sc[k].name, "NtOpenThreadTokenEx") == 0 )
+                    continue;               /* on the stack */
                 if ( (strncmp(sc[k].name, "NtOpen", 6) != 0 && strncmp(sc[k].name, "NtCreate", 8) != 0)
                   || (int32_t)(uint32_t)sc[k].result < 0
                   || api->cursor_seek(c, sc[k].pos) != ITTD_OK || api->cursor_regs(c, &rr) != ITTD_OK )
                     continue;
                 memset(&slots[m], 0, sizeof(slots[m]));
                 slots[m].call  = sc[k].pos;
-                slots[m].addr  = rr.gp[10];
+                slots[m].addr  = rr.gp[reg];
                 slots[m].tid   = sc[k].tid;
                 slots[m].width = 8;
                 m++;
