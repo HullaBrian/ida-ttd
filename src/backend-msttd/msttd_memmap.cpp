@@ -213,92 +213,147 @@ namespace idattd
     // What syscalls wrote through out parameters (ReplayAPI.md, "the
     // kernel-write gap"). The kernel's write is not recorded where it
     // happened; the value first appears at a DataMismatch or NewData on the
-    // slot, or where the program reads it. Each slot is watched on its thread
-    // from the call, for a bounded number of steps. A program write first
-    // means the kernel's value never surfaced: unknown, not the stale one.
-    // Each slot costs a seek, so they are shared between cursors
-    // (msttd_parallel).
+    // slot, or where the program reads it. A call's slots are watched on its
+    // thread from the call, for a bounded number of steps. A program write
+    // first means the kernel's value never surfaced: unknown, not the stale
+    // one. Each call costs a seek (about 15 ms) and a replay (about 25 ms),
+    // so all of its slots share one, and the calls are shared between cursors
+    // (msttd_parallel): on beacon_x6401's 3,121 slots in 2,278 calls, 9.6 s
+    // a slot at a time, 7.0 s a call at a time, with the same values.
     bool MsTtdBackend::query_out_values(const std::vector<OutSlot> &slots,
                                         std::vector<std::optional<uint64_t>> *out, ProgressSink *progress)
     {
         if ( !m_engine || out == nullptr )
             return false;
         out->assign(slots.size(), std::nullopt);
-        // The slots in call order, so each worker's stretch is close together.
+        // The slots in call order, so each worker's stretch is close together,
+        // and cut into calls: the slots of one call on one thread.
         std::vector<size_t> order(slots.size());
         for ( size_t i = 0; i < order.size(); i++ )
             order[i] = i;
         std::stable_sort(order.begin(), order.end(),
                          [&](size_t a, size_t b) { return slots[a].call < slots[b].call; });
-        const bool complete = msttd_parallel(slots.size(), 2, progress,
+        std::vector<std::pair<size_t, size_t>> calls;       // [begin, end) in 'order'
+        for ( size_t n = 0; n < order.size(); )
+        {
+            size_t e = n + 1;
+            while ( e < order.size() && slots[order[e]].call == slots[order[n]].call
+                 && slots[order[e]].tid == slots[order[n]].tid )
+                e++;
+            calls.emplace_back(n, e);
+            n = e;
+        }
+        const bool complete = msttd_parallel(calls.size(), 2, progress,
             [&](const ParallelNext &next, std::atomic<size_t> &done, const std::atomic<bool> &stop)
         {
             UniqueCursor cur = new_engine_cursor();
             if ( !cur )
                 throw std::runtime_error("no engine cursor");   // not done: msttd_parallel says so
 
+            // One slot of the call being searched: whether it is settled, and
+            // the value, or the position of the program's own write.
+            struct Watch
+            {
+                size_t      slot = 0;
+                bool        settled = false;
+                bool        got = false;
+                uint64_t    value = 0;
+                TtdPosition wrote = TtdPosition::Invalid;
+            };
+            std::vector<Watch> watches;
             size_t begin = 0, end = 0;
             while ( !stop.load() && next(&begin, &end) )
             {
-                for ( size_t n = begin; n < end && !stop.load(); n++, done++ )
+                for ( size_t g = begin; g < end && !stop.load(); g++, done++ )
                 {
-                    const size_t i = order[n];
-                    const OutSlot &sl = slots[i];
-                    if ( sl.addr == 0 || (sl.width != 4 && sl.width != 8) )
+                    watches.clear();
+                    for ( size_t n = calls[g].first; n < calls[g].second; n++ )
+                    {
+                        const OutSlot &sl = slots[order[n]];
+                        if ( sl.addr == 0 || (sl.width != 4 && sl.width != 8) )
+                            continue;
+                        Watch w;
+                        w.slot = order[n];
+                        watches.push_back(w);
+                    }
+                    if ( watches.empty() )
                         continue;
+                    const OutSlot &first = slots[watches[0].slot];
                     // The thread that made the call, not another that had its id.
-                    const uint32_t utid = unique_thread_id(sl.tid, sl.call);
+                    const uint32_t utid = unique_thread_id(first.tid, first.call);
                     if ( utid == 0 )
                         continue;
-                    bool        got = false;
-                    uint64_t    value = 0;
-                    TtdPosition wrote = TtdPosition::Invalid;
+                    size_t open = watches.size();
+                    // Each slot as if it were watched alone: a hit is the
+                    // slot's when the access overlaps it, and the replay ends
+                    // once every slot is settled.
                     auto on_hit = [&](ICursorView::MemoryWatchpointResult const &w, IThreadView const *t) noexcept -> bool
                     {
                         const TtdPosition p = t->GetPosition();
-                        // A write of the program's own, and nothing of the kernel's at
-                        // the same position: the kernel's value is gone.
-                        if ( wrote.IsValid() && !(p == wrote) )
-                            return true;
-                        uint64_t v = 0;
-                        const bool ok = msttd_read_word(t, sl.addr, sl.width, &v);
-                        switch ( w.AccessType )
+                        const uint64_t lo = (uint64_t)w.Address;
+                        const uint64_t hi = lo + (w.Size != 0 ? w.Size : 1);
+                        for ( Watch &x : watches )
                         {
-                            case DataAccessType::DataMismatch:
-                            case DataAccessType::NewData:
-                            case DataAccessType::Read:
-                                if ( ok )
-                                {
-                                    value = v;
-                                    got = true;
-                                }
-                                return true;
-                            case DataAccessType::Write:
-                            case DataAccessType::Overwrite:
-                                wrote = p;
-                                return false;
-                            default:
-                                return false;
+                            const OutSlot &sl = slots[x.slot];
+                            if ( x.settled || !(lo < (uint64_t)sl.addr + sl.width && (uint64_t)sl.addr < hi) )
+                                continue;
+                            // A write of the program's own, and nothing of the
+                            // kernel's at the same position: the kernel's
+                            // value is gone.
+                            if ( x.wrote.IsValid() && !(p == x.wrote) )
+                            {
+                                x.settled = true;
+                                open--;
+                                continue;
+                            }
+                            uint64_t v = 0;
+                            const bool ok = msttd_read_word(t, sl.addr, sl.width, &v);
+                            switch ( w.AccessType )
+                            {
+                                case DataAccessType::DataMismatch:
+                                case DataAccessType::NewData:
+                                case DataAccessType::Read:
+                                    if ( ok )
+                                    {
+                                        x.value = v;
+                                        x.got = true;
+                                    }
+                                    x.settled = true;
+                                    open--;
+                                    break;
+                                case DataAccessType::Write:
+                                case DataAccessType::Overwrite:
+                                    x.wrote = p;
+                                    break;
+                                default:
+                                    break;
+                            }
                         }
+                        return open == 0;
                     };
-                    MemoryWatchpointData wp{};
-                    wp.Address    = GuestAddress{ (uint64_t)sl.addr };
-                    wp.Size       = sl.width;
-                    wp.AccessMask = (DataAccessMask)((uint8_t)DataAccessMask::Read | (uint8_t)DataAccessMask::Write
-                                                   | (uint8_t)DataAccessMask::Overwrite | (uint8_t)DataAccessMask::DataMismatch
-                                                   | (uint8_t)DataAccessMask::NewData);
-                    wp.ThreadId   = (UniqueThreadId)utid;
                     {
                         ArmedSweep arm(cur.get(), ReplayFlags::ReplayOnlyCurrentThread
                                                 | ReplayFlags::ReplaySegmentsSequentially,
                                        EventMask::MemoryWatchpoint);
-                        arm.watch(wp);
+                        for ( const Watch &x : watches )
+                        {
+                            const OutSlot &sl = slots[x.slot];
+                            MemoryWatchpointData wp{};
+                            wp.Address    = GuestAddress{ (uint64_t)sl.addr };
+                            wp.Size       = sl.width;
+                            wp.AccessMask = (DataAccessMask)((uint8_t)DataAccessMask::Read | (uint8_t)DataAccessMask::Write
+                                                           | (uint8_t)DataAccessMask::Overwrite | (uint8_t)DataAccessMask::DataMismatch
+                                                           | (uint8_t)DataAccessMask::NewData);
+                            wp.ThreadId   = (UniqueThreadId)utid;
+                            arm.watch(wp);
+                        }
                         arm.on_watchpoint(on_hit);
-                        cur->SetPositionOnThread((UniqueThreadId)utid, from_core(sl.call));
+                        cur->SetPositionOnThread((UniqueThreadId)utid, from_core(first.call));
                         cur->ReplayForward(TtdPosition::Max, (StepCount)0x4000);
                     }
-                    if ( got )
-                        (*out)[i] = value;
+                    for ( const Watch &x : watches )
+                        if ( x.got )
+                            (*out)[x.slot] = x.value;
                 }
             }
         });
