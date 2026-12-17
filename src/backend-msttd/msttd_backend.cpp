@@ -275,6 +275,13 @@ namespace idattd
         // cheaper than a seek per position: the tracer then reads the calls'
         // memory in batches too.
         m_caps.batch_regs     = true;
+        // The kernel's writes are recorded only where the program next
+        // touches the memory (ReplayAPI.md, "the kernel-write gap";
+        // query_out_values), so memory one step after a syscall reads as it
+        // did at the call: on beacon_x6401 and test-sample every argument the
+        // decoder reads came out the same at both, and one visit a call
+        // spares a seek of about 25 ms.
+        m_caps.syscall_writes_late = true;
         return true;
     }
 

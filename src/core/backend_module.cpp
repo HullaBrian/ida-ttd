@@ -472,6 +472,8 @@ namespace idattd
         m_caps.byte_search     = ITTD_HAS(m_api, query_byte_search);
         m_caps.syscall_regs    = m_caps.syscall_regs && m_caps.syscalls
                               && ITTD_HAS(m_api, query_syscall_registers);
+        m_caps.syscall_writes_late = m_caps.syscall_writes_late && m_caps.syscalls
+                                  && ITTD_HAS(m_api, visit_positions);
         // The header promises prepare() is called only when the bit is set,
         // so a backend may leave the entry filled but meaningless for a
         // recording that needs no preparation.

@@ -171,6 +171,7 @@ namespace idattd
         if ( c.replay_scans )     caps |= ITTD_CAP_REPLAY_SCANS;
         if ( c.cheap_reads )      caps |= ITTD_CAP_CHEAP_READS;
         if ( c.syscall_regs )     caps |= ITTD_CAP_SYSCALL_REGS;
+        if ( c.syscall_writes_late ) caps |= ITTD_CAP_SYSCALL_WRITES_LATE;
         return caps;
     }
     inline Capabilities caps_from_abi(uint32_t c)
@@ -189,6 +190,7 @@ namespace idattd
         x.replay_scans     = (c & ITTD_CAP_REPLAY_SCANS) != 0;
         x.cheap_reads      = (c & ITTD_CAP_CHEAP_READS) != 0;
         x.syscall_regs     = (c & ITTD_CAP_SYSCALL_REGS) != 0;
+        x.syscall_writes_late = (c & ITTD_CAP_SYSCALL_WRITES_LATE) != 0;
         return x;
     }
 

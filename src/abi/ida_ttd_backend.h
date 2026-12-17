@@ -110,9 +110,10 @@ extern "C" {
  * 5 (additive): ittd_mapping_change.syscall (was 'reserved', always 0) and
  * the ITTD_MAPCALL_* values. 6 (additive): query_byte_search, with
  * ittd_byte_search and ittd_byte_hit. 7 (additive): query_syscall_registers,
- * with ittd_syscall_regs and ITTD_CAP_SYSCALL_REGS.
+ * with ittd_syscall_regs and ITTD_CAP_SYSCALL_REGS. 8 (additive):
+ * ITTD_CAP_SYSCALL_WRITES_LATE.
  */
-#define ITTD_ABI_VERSION 7u
+#define ITTD_ABI_VERSION 8u
 #define ITTD_ABI_LAYOUT  4u
 
 #define ITTD_BADADDR 0xFFFFFFFFFFFFFFFFull
@@ -213,6 +214,14 @@ typedef struct ittd_position_range
  * recording made at 0858eb46 or later), so they need not be rebuilt with
  * regs_at. */
 #define ITTD_CAP_SYSCALL_REGS     0x4000u
+/* What a syscall writes to the program's memory does not show one step after
+ * it: the recording has the kernel's writes only where the program next
+ * touches that memory (Microsoft TTD; query_out_values finds them there).
+ * Memory one step after a syscall then reads as it did at the syscall, so
+ * the core reads a call's arguments there too and visits one position a call
+ * instead of two. Without the bit (Sogen records the writes as the call
+ * returns) the arguments are read at the call. */
+#define ITTD_CAP_SYSCALL_WRITES_LATE 0x8000u
 
 #define ITTD_NAME_MAX  256
 #define ITTD_PATH_MAX  520

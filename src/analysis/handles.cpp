@@ -458,27 +458,29 @@ namespace idattd
             std::vector<std::optional<uint64_t>> after1(idx.size()), after2(idx.size());
             bool visited = false;
             {
+                // Where a syscall's writes show only later (Microsoft TTD),
+                // memory one position on still reads as at the call, so a
+                // call that makes a handle is visited there alone, for its
+                // arguments and its handles: one move instead of two.
+                const bool late = b->capabilities().syscall_writes_late;
                 std::vector<Position> at, next;
+                std::vector<uint8_t> both;
                 at.reserve(with_regs.size());
                 next.reserve(with_regs.size());
+                both.reserve(with_regs.size());
                 for ( size_t k : with_regs )
                 {
-                    at.push_back(calls[idx[k]].pos);
-                    next.push_back(calls[idx[k]].name == "NtClose"
-                                   ? Position::none() : b->position_add(calls[idx[k]].pos, 1));
+                    const Position pos = calls[idx[k]].pos;
+                    const Position one_on = calls[idx[k]].name == "NtClose"
+                                          ? Position::none() : b->position_add(pos, 1);
+                    const bool merged = late && one_on.is_valid();
+                    at.push_back(merged ? one_on : pos);
+                    next.push_back(merged ? Position::none() : one_on);
+                    both.push_back(merged ? 1 : 0);
                 }
-                StageSink visit_stage(sink, 30, 60);
-                const QueryResult vr = b->visit_positions(at, &next,
-                    [&](size_t i, int phase, const ITraceBackend::VisitRead &read)
+                // The handles call k wrote, as memory one position on reads.
+                auto read_after = [&](size_t k, Reader &own)
                 {
-                    const size_t k = with_regs[i];
-                    Reader own(wide);
-                    own.use([&read](uint64_t addr, void *buf, size_t size) { return read(addr, buf, size); });
-                    if ( phase == 0 )
-                    {
-                        decode_call(k, own);
-                        return;
-                    }
                     const Pending &p = per_call[k];
                     auto value = [&](uint64_t addr) -> std::optional<uint64_t>
                     {
@@ -489,6 +491,22 @@ namespace idattd
                     };
                     after1[k] = value(p.out_addr);
                     after2[k] = value(p.out2_addr);
+                };
+                StageSink visit_stage(sink, 30, 60);
+                const QueryResult vr = b->visit_positions(at, &next,
+                    [&](size_t i, int phase, const ITraceBackend::VisitRead &read)
+                {
+                    const size_t k = with_regs[i];
+                    Reader own(wide);
+                    own.use([&read](uint64_t addr, void *buf, size_t size) { return read(addr, buf, size); });
+                    if ( phase == 0 )
+                    {
+                        decode_call(k, own);
+                        if ( both[i] )
+                            read_after(k, own);
+                        return;
+                    }
+                    read_after(k, own);
                 }, &visit_stage);
                 if ( vr.ran )
                 {

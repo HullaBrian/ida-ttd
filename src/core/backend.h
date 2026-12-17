@@ -80,6 +80,12 @@ namespace idattd
         // its thread resumed with (query_syscall_registers), so they are read
         // rather than rebuilt with registers_at (ITTD_CAP_SYSCALL_REGS).
         bool syscall_regs     = false;
+        // A syscall's writes to memory do not show one step after it, only
+        // where the program next touches that memory (Microsoft TTD;
+        // ITTD_CAP_SYSCALL_WRITES_LATE). Memory there still reads as at the
+        // call, so the decoders read a call's arguments and its results at
+        // that one position instead of moving twice.
+        bool syscall_writes_late = false;
     };
 
     // ------------------------------------------------------------- the trace

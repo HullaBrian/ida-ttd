@@ -184,17 +184,50 @@ namespace idattd
             t0 = std::chrono::steady_clock::now();
             bool args_done = true;
             {
+                // Where a syscall's writes show only later (Microsoft TTD),
+                // memory one step past the call still reads as at the call,
+                // so a call with out parameters is visited there alone, for
+                // its arguments and its results: one move instead of two.
+                const bool late = b->capabilities().syscall_writes_late;
                 std::vector<Position> at, next;
+                std::vector<uint8_t> both;      // read the results in the same visit
                 at.reserve(with_regs.size());
                 next.reserve(with_regs.size());
+                both.reserve(with_regs.size());
                 // The step past a call only where its signature has out
                 // parameters: the rest have no results to read there.
                 for ( size_t k : with_regs )
                 {
-                    at.push_back(calls[which[k]].pos);
-                    next.push_back(api_has_out_params(*sigs[which[k]])
-                                   ? b->position_add(calls[which[k]].pos, 1) : Position::none());
+                    const Position pos = calls[which[k]].pos;
+                    const Position one_on = api_has_out_params(*sigs[which[k]])
+                                          ? b->position_add(pos, 1) : Position::none();
+                    const bool merged = late && one_on.is_valid();
+                    at.push_back(merged ? one_on : pos);
+                    next.push_back(merged ? Position::none() : one_on);
+                    both.push_back(merged ? 1 : 0);
                 }
+                // What decoding the results reads just after call k, kept for
+                // later (the search below may yet settle some of them).
+                auto record_after = [&](size_t k, const ITraceBackend::VisitRead &read)
+                {
+                    bool outs = false;
+                    for ( const DecodedArg &a : dc[k].args )
+                        outs = outs || (a.out && a.raw != 0);
+                    if ( !outs )
+                        return;
+                    ReadMemo &memo = after_reads[k];
+                    GuestView v;
+                    v.read = [&memo, &read](uint64_t addr, void *buf, size_t size) -> size_t
+                    {
+                        const size_t got = read(addr, buf, size);
+                        const uint8_t *q = static_cast<const uint8_t *>(buf);
+                        memo[ReadKey(addr, size)] = { std::vector<uint8_t>(q, q + size), got };
+                        return got;
+                    };
+                    v.regs = [](ittd_regs *) { return false; };
+                    DecodedCall probe = dc[k];
+                    decode_api_outs(v, &probe);
+                };
                 StageSink visit_stage(sink, 10, 75);
                 const QueryResult vr = b->visit_positions(at, &next,
                     [&](size_t i, int phase, const ITraceBackend::VisitRead &read)
@@ -209,26 +242,11 @@ namespace idattd
                         DecodedCall d;
                         decode_api_args(v, *sigs[which[k]], wide, &d);
                         dc[k] = std::move(d);
+                        if ( both[i] )
+                            record_after(k, read);
                         return;
                     }
-                    bool outs = false;
-                    for ( const DecodedArg &a : dc[k].args )
-                        outs = outs || (a.out && a.raw != 0);
-                    if ( !outs )
-                        return;
-                    // What decoding the results reads here, kept for later.
-                    ReadMemo &memo = after_reads[k];
-                    GuestView v;
-                    v.read = [&memo, &read](uint64_t addr, void *buf, size_t size) -> size_t
-                    {
-                        const size_t got = read(addr, buf, size);
-                        const uint8_t *q = static_cast<const uint8_t *>(buf);
-                        memo[ReadKey(addr, size)] = { std::vector<uint8_t>(q, q + size), got };
-                        return got;
-                    };
-                    v.regs = [](ittd_regs *) { return false; };
-                    DecodedCall probe = dc[k];
-                    decode_api_outs(v, &probe);
+                    record_after(k, read);
                 }, &visit_stage);
                 if ( vr.ran )
                 {

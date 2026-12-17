@@ -1686,6 +1686,47 @@ int main(int argc, char **argv)
         }
         else
             printf("\nsyscall registers: not recorded\n");
+        /* ITTD_CAP_SYSCALL_WRITES_LATE: memory one step after a syscall
+           reads as at the call. Sampled: the 64 bytes behind each argument
+           register that points into memory, out parameters included, at both
+           positions. */
+        if ( (info.capabilities & ITTD_CAP_SYSCALL_WRITES_LATE) != 0 )
+        {
+            size_t j, blocks = 0, same = 0;
+            for ( j = 0; j < n; j += n / 200 + 1 )
+            {
+                ittd_regs rr;
+                uint64_t a[4];
+                int q;
+                if ( api->cursor_seek(c, sc[j].pos) != ITTD_OK || api->cursor_regs(c, &rr) != ITTD_OK )
+                    continue;
+                a[0] = info.is64 ? rr.gp[10] : 0;
+                a[1] = info.is64 ? rr.gp[ITTD_REG_RDX] : 0;
+                a[2] = info.is64 ? rr.gp[ITTD_REG_R8] : 0;
+                a[3] = info.is64 ? rr.gp[ITTD_REG_R8 + 1] : rr.gp[ITTD_REG_RSP];
+                for ( q = 0; q < 4; q++ )
+                {
+                    uint8_t b0[64], k0[64], b1[64], k1[64];
+                    size_t g0 = 0, g1 = 0;
+                    if ( a[q] < 0x10000 || a[q] >= 0x7FFFFFFF0000ull )
+                        continue;
+                    if ( api->cursor_seek(c, sc[j].pos) != ITTD_OK
+                      || api->cursor_read_memory(c, a[q], b0, k0, sizeof(b0), &g0) != ITTD_OK
+                      || api->cursor_seek(c, pos_plus(sc[j].pos, 1)) != ITTD_OK
+                      || api->cursor_read_memory(c, a[q], b1, k1, sizeof(b1), &g1) != ITTD_OK )
+                        continue;
+                    blocks++;
+                    if ( g0 == g1 && memcmp(b0, b1, sizeof(b0)) == 0 && memcmp(k0, k1, sizeof(k0)) == 0 )
+                        same++;
+                    else if ( blocks - same <= 5 )
+                        printf("  %s %s: memory at %#llx differs one step on\n", pos_text(sc[j].pos), sc[j].name,
+                               (unsigned long long)a[q]);
+                }
+            }
+            printf("  syscall writes show late: %zu of %zu sampled argument blocks the same one step on\n",
+                   same, blocks);
+            check(blocks > 0 && same == blocks, "  memory one step after a syscall reads as at the call");
+        }
         check((int)ordered, "  syscalls are in position order");
         check(n == 0 || named > 0, "  syscalls have names");
         check(at_syscall == sampled, "  rip at a syscall's position is a syscall instruction");
