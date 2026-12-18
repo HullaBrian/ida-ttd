@@ -3,6 +3,7 @@
 #include "ui/ui.h"
 #include "ui/names.h"
 #include "plugin/settings.h"
+#include "ui/icons.hh"
 
 #include <expr.hpp>
 
@@ -268,7 +269,10 @@ namespace idattd
             return 1;
         }
         MemoryMapChooser *ch = new MemoryMapChooser(mgr());
-        ch->choose();
+        // Opened on the instruction pointer's region.
+        ch->get_count();
+        const ssize_t pc = ch->pc_row();
+        ch->choose(pc != chooser_base_t::NO_SELECTION ? pc : 0);
         return 1;
     }
 
@@ -303,12 +307,33 @@ namespace idattd
     static const char *g_am_header[] = { "Base", "End", "Size", "Protection",
                                          "Type", "Use", "Allocated at" };
 
+    // The open listing (there is one at most: it has a fixed title), for
+    // refresh_open to move its selection.
+    static MemoryMapChooser *g_openMap = nullptr;
+
+    // The mark on the instruction pointer's row: the Continue glyph, loaded
+    // once.
+    static int pc_icon()
+    {
+        static int icon = -2;
+        if ( icon == -2 )
+            icon = load_custom_icon(icon_continue_svg, (unsigned)(sizeof(icon_continue_svg) - 1), "svg");
+        return icon;
+    }
+
     MemoryMapChooser::MemoryMapChooser(TraceManager *mgr)
-        : ListingChooser(mgr, CH_CAN_EDIT | CH_CAN_REFRESH, qnumber(g_am_widths), g_am_widths,
-                         g_am_header, TITLE)
+        : ListingChooser(mgr, CH_CAN_EDIT | CH_CAN_REFRESH | CH_FORCE_DEFAULT, qnumber(g_am_widths),
+                         g_am_widths, g_am_header, TITLE)
     {
         popup_names[POPUP_EDIT]    = "Travel to where it was allocated";
         popup_names[POPUP_REFRESH] = "Refresh";
+        g_openMap = this;
+    }
+
+    MemoryMapChooser::~MemoryMapChooser()
+    {
+        if ( g_openMap == this )
+            g_openMap = nullptr;
     }
 
     void MemoryMapChooser::rebuild()
@@ -317,6 +342,7 @@ namespace idattd
         {
             m_rows.clear();
             m_at = Position::none();
+            m_pcRow = NO_SELECTION;
             return;
         }
         Position now = m_mgr->current_position();
@@ -329,12 +355,42 @@ namespace idattd
         restamp(std::move(rows));
         m_at      = now;
         m_mapSize = map_size;
+
+        // The region the instruction pointer is in. The rows are sorted by
+        // base and do not overlap, but a reserved row can hold committed
+        // ones: the innermost (last) match wins.
+        m_pcRow = NO_SELECTION;
+        const ea_t pc = m_mgr->current_pc_ea();
+        if ( pc != BADADDR )
+            for ( size_t i = 0; i < m_rows.size(); i++ )
+                if ( pc >= m_rows[i].base && pc < m_rows[i].end() )
+                    m_pcRow = (ssize_t)i;
+        // The listing opens on that row, so it is followed already.
+        if ( m_followedBase == BADADDR && m_pcRow != NO_SELECTION )
+            m_followedBase = m_rows[(size_t)m_pcRow].base;
     }
 
     void MemoryMapChooser::refresh_open()
     {
-        if ( find_widget(TITLE) != nullptr )
-            refresh_chooser(TITLE);
+        if ( find_widget(TITLE) == nullptr )
+            return;
+        refresh_chooser(TITLE);
+        // Move the selection to the instruction pointer's region, but only
+        // when it entered another one: within a region the user's own
+        // selection stays where they put it. choose() on the open listing
+        // only positions its cursor (CH_FORCE_DEFAULT).
+        MemoryMapChooser *ch = g_openMap;
+        if ( ch == nullptr )
+            return;
+        ch->get_count();        // rebuilds for the new position
+        const ssize_t n = ch->m_pcRow;
+        if ( n == NO_SELECTION )
+            return;
+        const ea_t base = ch->m_rows[(size_t)n].base;
+        if ( base == ch->m_followedBase )
+            return;
+        ch->m_followedBase = base;
+        ch->choose(n);
     }
 
     // IDA asks for the count first whenever it redraws, so the rows follow
@@ -345,7 +401,7 @@ namespace idattd
         return m_rows.size();
     }
 
-    void idaapi MemoryMapChooser::get_row(qstrvec_t *cols, int * /*icon*/,
+    void idaapi MemoryMapChooser::get_row(qstrvec_t *cols, int *icon,
                                           chooser_item_attrs_t *attrs, size_t n) const
     {
         if ( row(n) == nullptr )
@@ -360,6 +416,17 @@ namespace idattd
             cols->at(3) = protection_text(r.protect);
         cols->at(4) = region_type_name(r.type);
         cols->at(5) = r.use;
+        // Where the instruction pointer is: an icon, and the words in the
+        // Use column too, since a theme can make the icon hard to see.
+        const bool executing = (ssize_t)n == m_pcRow;
+        if ( executing )
+        {
+            if ( icon != nullptr )
+                *icon = pc_icon();
+            cols->at(5).insert(0, r.use.empty() ? "\xE2\x96\xB6 executing here" : "\xE2\x96\xB6 executing here; ");
+            if ( attrs != nullptr )
+                attrs->flags |= CHITEM_BOLD;
+        }
         if ( r.since.is_valid() )
             cols->at(6) = format_position(r.since);
 

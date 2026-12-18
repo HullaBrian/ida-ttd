@@ -26,8 +26,9 @@ namespace idattd
         out.raw("heat", j);
     }
 
-    // The heatmap slice the cursor is in, for the window's marker. Polled,
-    // so cheap; "busy" while the replay is moving.
+    // The heatmap slice the cursor is in and the instruction pointer, for
+    // the window's markers (the slice's column, the page's row). Polled, so
+    // cheap; "busy" while the replay is moving.
     static void cmd_ui_heatnow(const Args &, JObj &out)
     {
         if ( get_process_state() != DSTATE_SUSP )
@@ -36,6 +37,8 @@ namespace idattd
             return;
         }
         out.num("slice", heatmap_current_slice(&mgr()));
+        const ea_t pc = mgr().is_active() ? mgr().current_pc_ea() : BADADDR;
+        out.num("pc", pc != BADADDR ? (int64_t)pc : -1);
     }
 
     // The terminal's writes and reads, for its window (read first if they
@@ -147,7 +150,7 @@ namespace idattd
         { "ui.graphact",    cmd_ui_graphact,    "KIND NODE ACTION run a graph node's action (NODE in hex, as every number)" },
         { "ui.calltree",    cmd_ui_calltree,    "the call tree last built by the TTD menu (for its window)" },
         { "ui.heat",        cmd_ui_heat,        "the memory heatmap's counts (for its window)" },
-        { "ui.heatnow",     cmd_ui_heatnow,     "the heatmap slice the current position is in (-1: outside the span)" },
+        { "ui.heatnow",     cmd_ui_heatnow,     "the heatmap slice the current position is in (-1: outside the span), and the instruction pointer (pc; -1: none)" },
         { "ui.heatzoom",    cmd_ui_heatzoom,    "[FROM TO] count the heatmap over a span (none: the whole recording)" },
         { "ui.terminal",    cmd_ui_terminal,    "[again] the terminal's writes and reads (for its window), read once a session" },
         { "ui.termnow",     cmd_ui_termnow,     "how many of them have happened at the current position" },

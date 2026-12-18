@@ -427,6 +427,10 @@ namespace idattd
     public:
         static const char *const TITLE;
         explicit MemoryMapChooser(TraceManager *mgr);
+        ~MemoryMapChooser();
+
+        // The row the instruction pointer is in, or NO_SELECTION.
+        ssize_t pc_row() const { return m_pcRow; }
 
         // The rows' count, after rebuilding them if the playhead moved.
         size_t  idaapi get_count() const override;
@@ -446,6 +450,11 @@ namespace idattd
         // size (it grows if the map is built with the listing open).
         Position                   m_at = Position::none();
         size_t                     m_mapSize = 0;
+        // The row holding the instruction pointer, and the region's base the
+        // selection last followed it to (refresh_open moves the selection
+        // only when the instruction pointer enters another region).
+        ssize_t                    m_pcRow = NO_SELECTION;
+        ea_t                       m_followedBase = BADADDR;
     };
 
     // Travel to 'p' and, once there, show 'ea' in the hex view if one is open

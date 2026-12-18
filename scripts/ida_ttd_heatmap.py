@@ -12,8 +12,11 @@ double-click travels to the slice and shows the page in the hex view
 Drag across the columns, or type a start and end position, to zoom. Each
 zoom recounts that span alone (ttd("ui.heatzoom FROM TO")), so it keeps the
 full number of slices; Back and Whole recording zoom out. A vertical line
-marks the debugger's slice (ttd("ui.heatnow"), polled by a QTimer on the UI
-thread, never from another thread).
+marks the debugger's slice, and an arrow in the gutter the page the
+instruction pointer is in (ttd("ui.heatnow"), polled by a QTimer on the UI
+thread, never from another thread). Right-click copies a page's address,
+its range, its module or a slice's position; Ctrl+C copies the address of
+the page under the mouse.
 
 The plugin calls show() through ida_ttd_qt.fresh_module("ida_ttd_heatmap").
 """
@@ -96,6 +99,12 @@ def show():
             self.drag = None
             # The slice the current position is in, or -1.
             self.now = -1
+            # The page the instruction pointer is in, or None.
+            self.pc_page = None
+            # Row index by page, for the instruction pointer's row.
+            self.row_of = {}
+            # The cell under the mouse, (row, slice), for Ctrl+C.
+            self.hover = (None, None)
             self.setMouseTracking(True)
 
         def set_rows(self, rows, mode):
@@ -109,6 +118,8 @@ def show():
             # everywhere, so there only a new section starts one, with a
             # faint rule. Counts saved by an older plugin have no "sec".
             self.blocks = []
+            self.row_of = {r["page"]: y for y, r in enumerate(rows)}
+            self.hover = (None, None)
             for y, r in enumerate(rows):
                 prev = rows[y - 1] if y else None
                 if (prev is None or r["label"] != prev["label"]
@@ -159,6 +170,58 @@ def show():
                 return None, None
             return y, self.slice_at(pos.x())
 
+        def row_at(self, pos):
+            # The row under 'pos', in the gutter too; None outside every row.
+            y = int(pos.y() // ROW)
+            return y if 0 <= y < len(self.rows) else None
+
+        def pc_row(self):
+            # The instruction pointer's row, or None when its page has none
+            # (filtered out, or not touched in this span).
+            return None if self.pc_page is None else self.row_of.get(self.pc_page)
+
+        def page_address(self, y):
+            return self.rows[y]["page"] << H["shift"]
+
+        def copy_text(self, text):
+            QtWidgets.QApplication.clipboard().setText(text)
+
+        def copy_hovered(self):
+            y = self.hover[0]
+            if y is not None and y < len(self.rows):
+                self.copy_text("0x%X" % self.page_address(y))
+
+        def go_to(self, y, s):
+            # The first slice from here on that touched the page, else this one.
+            r = self.rows[y]
+            target = s
+            for c in r["cells"]:
+                if c[0] >= s:
+                    target = c[0]
+                    break
+            if H["starts"][target]:
+                ttd("ui.showbytes %s %X" % (H["starts"][target], r["page"] << H["shift"]))
+
+        def contextMenuEvent(self, ev):
+            y = self.row_at(ev.pos())
+            if y is None:
+                return
+            r = self.rows[y]
+            s = self.slice_at(ev.pos().x()) if ev.pos().x() >= GUTTER else None
+            lo = self.page_address(y)
+            hi = lo + (1 << H["shift"])
+            where = " ".join(x for x in (r["label"], r.get("sec", "")) if x)
+            menu = QtWidgets.QMenu(self)
+            menu.addAction("Copy address\tCtrl+C", lambda: self.copy_text("0x%X" % lo))
+            menu.addAction("Copy address range", lambda: self.copy_text("0x%X-0x%X" % (lo, hi)))
+            if where:
+                menu.addAction("Copy module and section", lambda: self.copy_text(where))
+            if s is not None and H["starts"][s]:
+                menu.addAction("Copy slice start position", lambda: self.copy_text(H["starts"][s]))
+                menu.addSeparator()
+                menu.addAction("Go there", lambda: self.go_to(y, s))
+            menu.exec(ev.globalPos())
+
         def paintEvent(self, ev):
             p = QtGui.QPainter(self)
             if self.image is None:
@@ -198,6 +261,24 @@ def show():
                     p.drawText(QtCore.QRect(4, y0 + 2, GUTTER - 8, h - 2),
                                QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop | QtCore.Qt.TextSingleLine,
                                "0x%X  %s" % (r["page"] << H["shift"], name))
+            # The instruction pointer's page: an arrow at the gutter's edge and
+            # an outline around its row, dark-edged to show on any color.
+            y = self.pc_row()
+            if y is not None and top <= y < bottom:
+                y0 = y * ROW
+                mid = y0 + ROW / 2.0
+                half = max(ROW, 8) / 2.0
+                arrow = QtGui.QPolygonF([QtCore.QPointF(GUTTER - 12, mid - half),
+                                         QtCore.QPointF(GUTTER - 2, mid),
+                                         QtCore.QPointF(GUTTER - 12, mid + half)])
+                p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0), 1))
+                p.setBrush(QtGui.QColor(80, 200, 255))
+                p.drawPolygon(arrow)
+                p.setBrush(QtCore.Qt.NoBrush)
+                p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0), 3))
+                p.drawRect(GUTTER, y0 - 1, w - 1, ROW + 1)
+                p.setPen(QtGui.QPen(QtGui.QColor(80, 200, 255), 1))
+                p.drawRect(GUTTER, y0 - 1, w - 1, ROW + 1)
             # The debugger's slice: a line down its middle, dark-edged to show
             # on any cell color.
             if 0 <= self.now < H["slices"]:
@@ -247,6 +328,7 @@ def show():
                 QtWidgets.QToolTip.showText(ev.globalPosition().toPoint(),
                                             "Zoom to %s .. %s" % (H["starts"][a], slice_end(b)), self)
                 return
+            self.hover = (self.row_at(ev.position()), None)
             y, s = self.cell_at(ev.position())
             if y is None:
                 QtWidgets.QToolTip.hideText()
@@ -258,8 +340,9 @@ def show():
                     counts = c[1:]
                     break
             where = " ".join(x for x in (r["label"], r.get("sec", "")) if x)
-            tip = "0x%X%s\nslice %d of %d, %s .. %s\n%d reads, %d writes, %d executes\nDouble-click: go there%s" % (
-                r["page"] << H["shift"], ("  (" + where + ")") if where else "",
+            here = "  (instruction pointer)" if y == self.pc_row() else ""
+            tip = "0x%X%s%s\nslice %d of %d, %s .. %s\n%d reads, %d writes, %d executes\nDouble-click: go there%s\nRight-click: copy" % (
+                r["page"] << H["shift"], ("  (" + where + ")") if where else "", here,
                 s + 1, H["slices"], H["starts"][s], slice_end(s), counts[0], counts[1], counts[2],
                 "\nDrag across the columns: zoom in" if H["can_zoom"] else "")
             QtWidgets.QToolTip.showText(ev.globalPosition().toPoint(), tip, self)
@@ -269,15 +352,7 @@ def show():
             y, s = self.cell_at(ev.position())
             if y is None:
                 return
-            r = self.rows[y]
-            # The first slice from here on that touched the page, else this one.
-            target = s
-            for c in r["cells"]:
-                if c[0] >= s:
-                    target = c[0]
-                    break
-            if H["starts"][target]:
-                ttd("ui.showbytes %s %X" % (H["starts"][target], r["page"] << H["shift"]))
+            self.go_to(y, s)
 
     class HeatmapForm(ida_kernwin.PluginForm):
         def OnCreate(self, form):
@@ -292,10 +367,14 @@ def show():
             self.filter.setClearButtonEnabled(True)
             self.filter.textChanged.connect(self.refresh)
             self.status = QtWidgets.QLabel()
+            self.current_btn = QtWidgets.QPushButton("Show current")
+            self.current_btn.setToolTip("Scroll to the page the instruction pointer is in")
+            self.current_btn.clicked.connect(self.show_current)
             bar = QtWidgets.QHBoxLayout()
             bar.addWidget(self.mode)
             bar.addWidget(self.filter, 1)
             bar.addWidget(self.status)
+            bar.addWidget(self.current_btn)
 
             # The span: typed, or dragged out on the columns.
             self.span_from = QtWidgets.QLineEdit()
@@ -322,6 +401,11 @@ def show():
             scroll = QtWidgets.QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setWidget(self.canvas)
+            self.scroll = scroll
+            # Ctrl+C anywhere in the window: the page under the mouse.
+            self.copy_sc = QtGui.QShortcut(QtGui.QKeySequence.Copy, self.parent)
+            self.copy_sc.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
+            self.copy_sc.activated.connect(self.canvas.copy_hovered)
             layout = QtWidgets.QVBoxLayout()
             layout.setContentsMargins(2, 2, 2, 2)
             layout.addLayout(bar)
@@ -343,9 +427,18 @@ def show():
             if not r.get("ok") or r.get("busy"):
                 return              # moving, or no session: keep the last mark
             s = r.get("slice", -1)
-            if s != self.canvas.now:
+            pc = r.get("pc", -1)
+            page = pc >> H["shift"] if pc is not None and pc >= 0 else None
+            if s != self.canvas.now or page != self.canvas.pc_page:
                 self.canvas.now = s
+                self.canvas.pc_page = page
                 self.canvas.update()
+            self.current_btn.setEnabled(self.canvas.pc_row() is not None)
+
+        def show_current(self):
+            y = self.canvas.pc_row()
+            if y is not None:
+                self.scroll.ensureVisible(GUTTER, y * ROW + ROW // 2, 0, self.scroll.viewport().height() // 3)
 
         def show_span(self):
             self.span_from.setText(H["starts"][0] if H["starts"] else "")
@@ -418,6 +511,7 @@ def show():
             if mode != 0:
                 rows = [r for r in rows if any(c[mode] for c in r["cells"])]
             self.canvas.set_rows(rows, mode)
+            self.current_btn.setEnabled(self.canvas.pc_row() is not None)
             self.status.setText("%d of %d pages, %d slices of %s" % (
                 len(rows), len(pages), H["slices"], "the recording" if H["whole"] else "this span"))
 
