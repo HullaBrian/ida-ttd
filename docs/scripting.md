@@ -109,6 +109,7 @@ session or in the database, and answer at once the next time.
 | `s.inputs(at)` | `what`, `value`, `address`, and `reg` or `addr` and `size` | what the instruction about to run at `at` (default: the current position) read |
 | `s.handles(limit)` | `handle`, `type`, `name`, `opened`, `by`, `closed` | every handle the program opened and closed; `opened` is empty for one opened before the recording, `closed` for one still open at the end (or whose `handle`, 0, could not be recovered) |
 | `s.memory_map(limit)` | `base`, `size`, `protect`, `type`, `use`, `since` | the address space at the current position |
+| `s.dump(lo, hi, path, pe)` | (one answer) `path`, `written`, `unknown`, `unknown_ranges`, `sections`, `unknown_list` | writes `[lo, hi)` as it is at the current position to `path`, replacing it; bytes the recording does not hold are zero and listed in `path.unknown.txt`. `pe=True` rewrites the headers of a PE image as mapped (each section's file offset is its address, the image base where it was mapped), so the file loads with the recorded addresses |
 | `s.self_modifying(limit)` | `address`, `size`, `written`, `writer`, `first_run`, `runs` | code the program wrote and then ran |
 | `s.strings(min_length, limit)` | `pos`, `address`, `wide`, `text` | every string the program had in memory |
 | `s.buffers(limit)` | `address`, `size`, `kind`, `first`, `last`, `writer`, `writes`, `preview` | every buffer it filled |
@@ -441,6 +442,7 @@ given here instead of in a dialog.
 | `an.decode [MAX] [file=PATH] [saved]` | decode every syscall's arguments as the Syscalls window does (not saved), with where the time went; `file=` writes every row, `saved` lists the database's rows |
 | `an.selfmod [MAX]` | code the program wrote and then ran, with the write and the first run |
 | `an.regions [MAX]` | the Memory map listing at the playhead |
+| `an.dump LO HI PATH [pe]` | write memory at the playhead to PATH (replaced), as TTD > Memory > Dump memory does; `pe` rebuilds the PE headers of an image as mapped; unknown bytes are zero and listed in `PATH.unknown.txt` |
 | `an.handles [MAX]` | the handles the program opened and closed |
 | `an.origin REG\|mem ADDR [SIZE] [from=POS] [stop]` | where the value at the playhead (or POS) came from, hop by hop; `stop` ends at every computation |
 | `an.origingraph REG\|mem ADDR [SIZE] [from=POS] [max=N]` | every chain at once, as the value origin graph draws it |

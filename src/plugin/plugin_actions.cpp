@@ -138,6 +138,10 @@ namespace idattd
             { actions::HEATMAP, "Memory heatmap", &m_heatmap, nullptr,
               "Which pages were read, written and run, and when",
               NO_ICON, ITEM, MENU, SUB_MEMORY },
+            { actions::MEM_DUMP, "Dump memory...", &m_memDump, nullptr,
+              "Write memory as it is at this position to a file: the selection or the region "
+              "under the cursor, raw or as a PE image with its headers rebuilt",
+              NO_ICON, ITEM, MENU, SUB_MEMORY },
             { actions::STRINGS, "Recover strings...", &m_recoverStrings, nullptr,
               "Every string the program had in memory, with where it appeared",
               NO_ICON, ITEM, MENU, SUB_WRITTEN },

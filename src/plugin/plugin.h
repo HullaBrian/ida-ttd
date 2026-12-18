@@ -241,6 +241,7 @@ namespace idattd
         OriginGraphHandler        m_originGraph;
         HandlesHandler            m_handles;
         HeatmapHandler            m_heatmap;
+        MemDumpHandler            m_memDump;
         TerminalHandler           m_terminal;
         IndirectCallsHandler      m_indirect;
         ClearIndirectCallsHandler m_indirectClear;

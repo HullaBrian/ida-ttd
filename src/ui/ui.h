@@ -588,6 +588,12 @@ namespace idattd
     struct MemoryMapHandler : public TtdAction
     { int idaapi activate(action_activation_ctx_t *) override; };
 
+    // Dump memory at the playhead to a file (analysis/memdump.h): the
+    // selection, else the memory-map region under the cursor; raw, or a PE
+    // image with its headers rebuilt.
+    struct MemDumpHandler : public TtdAction
+    { int idaapi activate(action_activation_ctx_t *) override; };
+
     // The memory heatmap: count every access by page and slice of time, and
     // open the window that draws it (IDAPython with PySide6).
     struct HeatmapHandler : public TtdAction
@@ -814,6 +820,7 @@ namespace idattd
         constexpr const char *BUFFERS       = "idattd:recover_buffers";
         constexpr const char *MEM_MAP       = "idattd:memory_map";
         constexpr const char *MEM_TIMELINE  = "idattd:memory_timeline";
+        constexpr const char *MEM_DUMP      = "idattd:memory_dump";
         constexpr const char *ORIGIN_GRAPH  = "idattd:origin_graph";
         constexpr const char *HANDLES       = "idattd:handles";
         constexpr const char *HEATMAP       = "idattd:heatmap";

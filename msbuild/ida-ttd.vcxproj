@@ -80,6 +80,7 @@
     <ClInclude Include="$(SrcDir)\analysis\handles.h" />
     <ClInclude Include="$(SrcDir)\analysis\coverage.h" />
     <ClInclude Include="$(SrcDir)\analysis\memmap.h" />
+    <ClInclude Include="$(SrcDir)\analysis\memdump.h" />
     <ClInclude Include="$(SrcDir)\analysis\byte_search.h" />
     <ClInclude Include="$(SrcDir)\analysis\terminal.h" />
     <ClInclude Include="$(SrcDir)\analysis\memsearch.h" />
@@ -141,6 +142,7 @@
     <ClCompile Include="$(SrcDir)\analysis\handles.cpp" />
     <ClCompile Include="$(SrcDir)\analysis\coverage.cpp" />
     <ClCompile Include="$(SrcDir)\analysis\memmap.cpp" />
+    <ClCompile Include="$(SrcDir)\analysis\memdump.cpp" />
     <ClCompile Include="$(SrcDir)\analysis\byte_search.cpp" />
     <ClCompile Include="$(SrcDir)\analysis\terminal.cpp" />
     <ClCompile Include="$(SrcDir)\analysis\memsearch.cpp" />
@@ -166,6 +168,7 @@
     <ClCompile Include="$(SrcDir)\ui\ui_callsites.cpp" />
     <ClCompile Include="$(SrcDir)\ui\ui_coverage.cpp" />
     <ClCompile Include="$(SrcDir)\ui\ui_memmap.cpp" />
+    <ClCompile Include="$(SrcDir)\ui\ui_memdump.cpp" />
     <ClCompile Include="$(SrcDir)\ui\ui_bytesearch.cpp" />
     <ClCompile Include="$(SrcDir)\ui\ui_memsearch.cpp" />
     <ClCompile Include="$(SrcDir)\ui\ui_syscalls.cpp" />

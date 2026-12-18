@@ -369,6 +369,14 @@ class Session(object):
         """The regions at the current position: base, size, protection, type, use."""
         return _rows(call("an.regions", limit), "regions")
 
+    def dump(self, lo, hi, path, pe=False):
+        """Write memory [lo, hi) as it is at the current position to 'path'
+        (replaced). pe: rebuild the PE headers of an image as mapped. Bytes
+        the recording does not hold are zero, listed in path + ".unknown.txt".
+        Returns written, unknown, unknown_ranges, sections, unknown_list."""
+        words = [lo, hi, path] + (["pe"] if pe else [])
+        return py(call("an.dump", *words))
+
     def self_modifying(self, limit=100000):
         return _rows(call("an.selfmod", limit), "hits")
 

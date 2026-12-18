@@ -23,6 +23,7 @@ The [wiki](https://github.com/HullaBrian/ida-ttd/wiki) has the full instructions
 - Every address a series of bytes or a text appeared at, and when it appeared
 - Where a value came from, traced back through the instructions that set it
 - Syscalls, handles, the memory map and its timeline, a memory heatmap
+- Memory dumped to a file at any position, raw or as a PE image that loads at its recorded addresses
 - The terminal as it stood at any position: what the program printed and read
 - Recovered strings and buffers, self-modifying code
 - Indirect calls resolved, and executed code highlighted in the disassembly and the decompiler
@@ -70,7 +71,9 @@ checked many times, as ttd-yara does; the search can then miss a short-lived cop
 Double-click a call to travel to it.
 
 **Find unpacked code.** Open `TTD > Memory > Memory map`: executable memory outside every loaded
-module is colored. Double-click its "Allocated at" position to travel to the allocation.
+module is colored, and the region the program is executing in is marked. Double-click its
+"Allocated at" position to travel to the allocation, or right-click it and choose Dump memory to
+write it to a file (an image with its PE headers rebuilt, if it is one).
 
 **Script it** ([Scripting](https://github.com/HullaBrian/ida-ttd/wiki/Scripting)):
 

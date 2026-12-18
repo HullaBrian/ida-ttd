@@ -13,6 +13,7 @@
 #include "analysis/calltree.h"
 #include "analysis/origin.h"
 #include "analysis/handles.h"
+#include "analysis/memdump.h"
 
 namespace idattd
 {
@@ -705,6 +706,23 @@ namespace idattd
            .raw("regions", arr.done());
     }
 
+    // Memory at the playhead to a file, as TTD > Memory > Dump memory writes
+    // it. An existing file is replaced.
+    static void cmd_an_dump(const Args &a, JObj &out)
+    {
+        need_session();
+        a.only(3, { "pe" });
+        const ea_t lo = (ea_t)a.u64(0), hi = (ea_t)a.u64(1);
+        const qstring &path = a.at(2);
+        const bool pe = a.count() > 3;
+        DumpResult r;
+        if ( !dump_memory(&mgr(), lo, hi, path.c_str(), pe ? DumpMode::Pe : DumpMode::Raw, &r) )
+            fail("%s", r.cancelled ? "cancelled" : r.error.c_str());
+        out.str("path", path).num("written", (int64_t)r.written).num("unknown", (int64_t)r.unknown)
+           .num("unknown_ranges", (int64_t)r.unknown_ranges).num("sections", (int64_t)r.sections)
+           .str("unknown_list", r.unknown_path);
+    }
+
     // ------------------------------------------------------------------ commands
 
     static const Command ANALYSIS_COMMANDS[] = {
@@ -714,6 +732,7 @@ namespace idattd
         { "an.trace",       cmd_an_trace,       "EA|module!Glob* [MAX] find all calls to a function, with arguments" },
         { "an.memmap",      cmd_an_memmap,      "[MAX] [rebuild] the session's memory map (built if there is none); the regions at the playhead" },
         { "an.regions",     cmd_an_regions,     "[MAX] the Memory map listing at the playhead" },
+        { "an.dump",        cmd_an_dump,        "LO HI PATH [pe] write memory at the playhead to PATH (replaced); pe: rebuild the PE headers of an image as mapped; unknown bytes are zero and listed in PATH.unknown.txt" },
         { "an.handles",     cmd_an_handles,     "[MAX] the handles the program opened and closed" },
         { "an.origin",      cmd_an_origin,      "REG | mem ADDR [SIZE] [from=POS] [stop] where the value at the playhead (or POS) came from; stop: at every computation" },
         { "an.origingraph", cmd_an_origingraph, "REG | mem ADDR [SIZE] [from=POS] [max=N] every chain at once, as the graph draws it" },

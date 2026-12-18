@@ -143,6 +143,13 @@ namespace idattd
                     attach_action_to_popup(widget, popup, actions::COVERAGE, "TTD/");
                     attach_action_to_popup(widget, popup, actions::MEM_SEARCH, "TTD/");
                     attach_action_to_popup(widget, popup, actions::REREAD, "TTD/");
+                    attach_action_to_popup(widget, popup, actions::MEM_DUMP, "TTD/");
+                }
+                // The Memory map's rows: dump the region.
+                if ( widget == find_widget(MemoryMapChooser::TITLE) )
+                {
+                    attach_action_to_popup(widget, popup, nullptr);
+                    attach_action_to_popup(widget, popup, actions::MEM_DUMP);
                 }
                 // Highlight bytes, then find what read, wrote or ran them, or
                 // read them again from the recording.
@@ -150,6 +157,7 @@ namespace idattd
                 {
                     attach_action_to_popup(widget, popup, actions::MEM_SEARCH, "TTD/");
                     attach_action_to_popup(widget, popup, actions::REREAD, "TTD/");
+                    attach_action_to_popup(widget, popup, actions::MEM_DUMP, "TTD/");
                 }
                 // Where a register's or memory's value came from.
                 if ( wt == BWN_CPUREGS || wt == BWN_HEXVIEW || wt == BWN_DISASM )
