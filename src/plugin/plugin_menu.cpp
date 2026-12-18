@@ -16,8 +16,9 @@ namespace idattd
         // Beside Syscalls and Handles, in their section.
         { SUB_MEMORY,   "Memory",            false, icons_memory_map_svg },
         { SUB_WRITTEN,  "Written data",      false, icons_written_data_svg },
-        // Everything that changes the database, in a section of its own.
-        { SUB_ANNOTATE, "Annotate database", true,  icons_annotate_svg },
+        // What the recording writes into the database, beside what it
+        // shows of memory and written data.
+        { SUB_ANNOTATE, "Database annotation", false, icons_annotate_svg },
     };
 
     // ida_ttd_qt.<fn>(args...) (scripts/ida_ttd_qt.py), for the Qt changes
