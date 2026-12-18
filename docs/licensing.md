@@ -42,6 +42,7 @@ Sogen, but not Unicorn, whose copyright is not his.
 | Binary | Terms | Contents |
 | --- | --- | --- |
 | `ida-ttd.dll`, `ttd-loader.dll`, the setup DLL | Apache-2.0 OR GPL-2.0-only | ida-ttd's code; IDA SDK headers and import libraries (MIT); the API metadata loader `src/common/apimeta` (Apache-2.0, ttd-capa-cpp); Codicons (CC BY 4.0) and Material Symbols (Apache-2.0) icons |
+| `ida-ttd-tools/ida-ttd-dllhost.exe` | Apache-2.0 OR GPL-2.0-only | ida-ttd's code (`src/tools/ittd_dllhost.c`); the Visual C++ runtime linked statically, as Visual Studio's terms allow for a program built with it |
 | `ida-ttd-msttd.dll` | Apache-2.0 OR GPL-2.0-only | ida-ttd's code; the TTD Replay SDK's headers and import libraries (NuGet `Microsoft.TimeTravelDebugging.Apis`, MIT) |
 | `ida-ttd-sogen.dll` | GPL-2.0-only | below |
 | `ida-ttd-data/*.bin` | MIT | built from win32metadata/win32json and phnt |

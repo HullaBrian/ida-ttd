@@ -353,6 +353,128 @@ namespace idattd
         return false;
     }
 
+    // The path a program in emulation root 'root' sees for 'path', which
+    // visible_in_emulation_root accepts: <root>\filesys\c\x\y.dll is
+    // C:\x\y.dll; a guest path is already one.
+    static qstring guest_path_in_root(const char *root, const char *path)
+    {
+        const qstring fs = root_filesys(root);
+        if ( strnicmp(path, fs.c_str(), fs.length()) != 0 )
+            return path;
+        const char *rest = path + fs.length();
+        qstring out;
+        if ( qisalpha(rest[0]) && (rest[1] == '\\' || rest[1] == '/' || rest[1] == '\0') )
+        {
+            out.sprnt("%c:%s", qtoupper(rest[0]), rest + 1);
+            if ( out.length() == 2 )
+                out.append('\\');
+        }
+        else
+        {
+            out.sprnt("C:\\%s", rest);
+        }
+        out.replace("/", "\\");
+        return out;
+    }
+
+    PeFileKind pe_file_kind(const char *path, bool *is64)
+    {
+        FILE *f = qfopen(path, "rb");
+        if ( f == nullptr )
+            return PeFileKind::NotPe;
+        uint8_t h[0x1000] = {};
+        const ssize_t n = qfread(f, h, sizeof(h));
+        qfclose(f);
+        if ( n < 0x40 || h[0] != 'M' || h[1] != 'Z' )
+            return PeFileKind::NotPe;
+        const uint32_t nt = (uint32_t)h[0x3C] | ((uint32_t)h[0x3D] << 8) | ((uint32_t)h[0x3E] << 16)
+                          | ((uint32_t)h[0x3F] << 24);
+        if ( nt > (uint32_t)n - 26 || memcmp(h + nt, "PE\0\0", 4) != 0 )
+            return PeFileKind::NotPe;
+        const uint8_t *fh = h + nt + 4;
+        const uint16_t characteristics = (uint16_t)(fh[18] | (fh[19] << 8));
+        if ( is64 != nullptr )
+        {
+            const uint16_t magic = (uint16_t)(fh[20] | (fh[21] << 8));
+            *is64 = magic == 0x20B;
+        }
+        return (characteristics & 0x2000) != 0 ? PeFileKind::Dll : PeFileKind::Exe;   // IMAGE_FILE_DLL
+    }
+
+    qstring dllhost_path()
+    {
+        HMODULE self = nullptr;
+        wchar_t buf[MAX_PATH * 2];
+        if ( !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                               | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                 reinterpret_cast<LPCWSTR>(&dllhost_path), &self)
+          || GetModuleFileNameW(self, buf, qnumber(buf)) == 0 )
+            return qstring();
+        const std::filesystem::path host = std::filesystem::path(buf).parent_path()
+                                         / L"ida-ttd-tools" / L"ida-ttd-dllhost.exe";
+        std::error_code ec;
+        return std::filesystem::is_regular_file(host, ec) ? utf8_of(host) : qstring();
+    }
+
+    bool host_dll_request(RecordRequest *req, const char *export_name, qstring *err)
+    {
+        bool is64 = false;
+        if ( pe_file_kind(req->application.c_str(), &is64) != PeFileKind::Dll )
+        {
+            err->sprnt("%s is not a DLL", req->application.c_str());
+            return false;
+        }
+        if ( !is64 )
+        {
+            *err = "this is a 32-bit DLL, and ida-ttd records DLLs in a 64-bit host program only";
+            return false;
+        }
+        qstring host = dllhost_path();
+        if ( host.empty() )
+        {
+            *err = "ida-ttd-tools\\ida-ttd-dllhost.exe, which runs a DLL for recording, is not beside the "
+                   "plugin; reinstall ida-ttd";
+            return false;
+        }
+        qstring dll = req->application;
+        const char *root = req->emulation_root.c_str();
+        if ( !req->emulation_root.empty() )
+        {
+            // Beside the DLL, so the guest sees it; ours, so an older copy
+            // is replaced without asking.
+            const qstring guest_dll = guest_path_in_root(root, dll.c_str());
+            qstring guest_dir = guest_dll;
+            const ssize_t slash = guest_dir.rfind('\\');
+            guest_dir.resize(slash > 0 ? (size_t)slash : 0);
+            qstring placed;
+            const PlaceResult pr = place_in_emulation_root(root, host.c_str(), guest_dir.c_str(), true, &placed, err);
+            if ( pr == PlaceResult::Failed )
+                return false;
+            host = placed;
+            dll  = guest_dll;
+        }
+        qstring line;
+        line.sprnt("\"%s\"", dll.c_str());
+        if ( export_name != nullptr && *export_name != '\0' )
+        {
+            line.append(' ');
+            line.append(export_name);
+            if ( !req->arguments.empty() )
+            {
+                line.append(' ');
+                line.append(req->arguments);
+            }
+        }
+        else if ( !req->arguments.empty() )
+        {
+            *err = "arguments go to a DLL's export: name the export too, or leave the arguments empty";
+            return false;
+        }
+        req->application = host;
+        req->arguments   = line;
+        return true;
+    }
+
     // Two files with the same bytes.
     static bool same_file_contents(const std::filesystem::path &a, const std::filesystem::path &b)
     {

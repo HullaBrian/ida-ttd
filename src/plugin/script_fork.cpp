@@ -212,7 +212,7 @@ namespace idattd
         req.rec         = recording_options();
         req.application = a.at(0);
         req.path        = a.at(1);
-        qstring place;
+        qstring place, exp;
         qstring start = settings().sogen_start_now ? "now" : "1970";
         bool replace = false;
         for ( size_t i = 2; i < a.count(); i++ )
@@ -227,6 +227,8 @@ namespace idattd
                 replace = true;
             else if ( t.starts_with("args=") )
                 req.arguments = t.substr(5);
+            else if ( t.starts_with("export=") )
+                exp = t.substr(7);
             else if ( t.starts_with("cwd=") )
                 req.working_dir = t.substr(4);
             else if ( t.starts_with("registry=") )
@@ -240,7 +242,7 @@ namespace idattd
             else if ( i == 2 && parse_u64(t, &n) )
                 req.max_instructions = n;
             else
-                fail("'%s' is not N, args=, cwd=, registry=, root=, place=, replace, host, start=, net, ckpt=N, "
+                fail("'%s' is not N, args=, export=, cwd=, registry=, root=, place=, replace, host, start=, net, ckpt=N, "
                      "access=rwx, elevated or log", t.c_str());
         }
         // start=now, start=1970 or start=YYYY-MM-DDTHH:MM:SS (UTC): the
@@ -287,6 +289,20 @@ namespace idattd
             placed_note = pr == PlaceResult::Placed ? "copied" : "already there";
             req.application = placed;
         }
+        // A DLL runs in ida-ttd-dllhost.exe, which loads it and calls the
+        // export (export=; none: DllMain only) with args= as its text.
+        qstring dll;
+        if ( pe_file_kind(req.application.c_str()) == PeFileKind::Dll )
+        {
+            dll = req.application;
+            qstring err;
+            if ( !host_dll_request(&req, exp.c_str(), &err) )
+                fail("%s", err.c_str());
+        }
+        else if ( !exp.empty() )
+        {
+            fail("export= calls a DLL's export, and %s is not a DLL", req.application.c_str());
+        }
         if ( req.emulation_root.empty() && req.registry_dir.empty() )
         {
             for ( const qstring &dir : registry_candidates(nullptr) )
@@ -308,7 +324,8 @@ namespace idattd
                  r.error.c_str());
         out.boolean("cancelled", r.cancelled).num("instructions", (int64_t)r.instructions)
            .str("path", req.path).boolean("network", req.rec.network)
-           .str("program", req.application).str("placed", placed_note);
+           .str("program", req.application).str("placed", placed_note)
+           .str("dll", dll).str("command_line", req.arguments);
     }
 
     // ------------------------------------------------------------------ commands
@@ -322,7 +339,7 @@ namespace idattd
         { "an.forkdiscard", cmd_an_forkdiscard, "drop the fork being prepared" },
         { "an.forkrecord",  cmd_an_forkrecord,  "PATH N [registry=DIR] [root=DIR] [strict] [host] [anyregistry] [net] [ckpt=N] [access=rwx] [log] record the fork being prepared" },
         { "an.fork",        cmd_an_fork,        "PATH N [registry=DIR] [root=DIR] [strict] [host] [anyregistry] [net] [ckpt=N] [access=rwx] [log] [REG=V ...] [mem:EA=HEX ...] fork here" },
-        { "an.record",      cmd_an_record,      "PROGRAM PATH [N] [args=\"...\"] [cwd=DIR] [registry=DIR] [root=DIR] [place=DIR] [replace] [host] [start=now|1970|DATE] [net] [ckpt=N] [access=rwx] [elevated] [log] record a program with Sogen" },
+        { "an.record",      cmd_an_record,      "PROGRAM PATH [N] [args=\"...\"] [export=NAME] [cwd=DIR] [registry=DIR] [root=DIR] [place=DIR] [replace] [host] [start=now|1970|DATE] [net] [ckpt=N] [access=rwx] [elevated] [log] record a program with Sogen; a DLL PROGRAM runs in ida-ttd-dllhost.exe, which calls export= (none: DllMain only) with args= as its text" },
     };
 
     std::span<const Command> fork_commands() { return FORK_COMMANDS; }

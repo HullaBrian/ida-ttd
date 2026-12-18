@@ -56,6 +56,34 @@ namespace idattd
     PlaceResult place_in_emulation_root(const char *root, const char *program, const char *guest_dir,
                                         bool replace, qstring *placed, qstring *err);
 
+    // ---- recording a DLL ------------------------------------------------
+    //
+    // Sogen starts programs, not libraries. A DLL is recorded in
+    // ida-ttd-dllhost.exe (src/tools/ittd_dllhost.c, in ida-ttd-tools\
+    // beside the plugin), which loads it and can call one of its exports
+    // rundll32-style.
+
+    // What the file at 'path' is, from its PE header on disk.
+    enum class PeFileKind
+    {
+        NotPe,      // unreadable, or no PE header
+        Exe,
+        Dll,
+    };
+    PeFileKind pe_file_kind(const char *path, bool *is64 = nullptr);
+
+    // The host's path beside the plugin, or empty when it is not there.
+    qstring dllhost_path();
+
+    // Make 'req', whose application is a DLL (already copied into the
+    // emulation root when it has one), run the DLL in the host: the host
+    // becomes the application (copied beside the DLL in the root, replacing
+    // an older copy), and the command line names the DLL as the guest sees
+    // it, then 'export' (empty: DllMain only) and the request's arguments,
+    // which the export receives as its command-line text. False, with 'err',
+    // for a 32-bit DLL (the host is 64-bit) or a missing host.
+    bool host_dll_request(RecordRequest *req, const char *export_name, qstring *err);
+
     // Record a program behind a cancellable wait box (see RecordRequest).
     // Cancelling keeps what ran so far as a complete recording.
     ForkResult run_record(const RecordRequest &req);

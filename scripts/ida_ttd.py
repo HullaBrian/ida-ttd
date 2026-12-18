@@ -204,7 +204,7 @@ def _record_options(net, checkpoint_interval, access, elevated, log):
 
 def record(program, path, max_instructions=0, args=None, cwd=None, registry=None,
            root=None, host=False, net=None, checkpoint_interval=None, access=None,
-           elevated=False, log=False, place=None, replace=False, start=None):
+           elevated=False, log=False, place=None, replace=False, start=None, export=None):
     """Run 'program' from its start in Sogen's emulator and record it into
     'path' (TTD > Backends > Record a program with Sogen), with no recording
     open. Without 'root' (an emulation root) it runs against this machine's
@@ -214,16 +214,19 @@ def record(program, path, max_instructions=0, args=None, cwd=None, registry=None
     "C:\\ida-ttd") copies a program from outside the root into it first;
     replace=True overwrites a different file already there. 'start' is
     "now", "1970" or a UTC "YYYY-MM-DDTHH:MM:SS", the date the program
-    starts at (default: the sogen_start_now setting). Returns
-    {"instructions", "cancelled", "path", "network", "program", "placed"}.
+    starts at (default: the sogen_start_now setting). A 64-bit DLL as
+    'program' runs in ida-ttd-dllhost.exe, which loads it and calls 'export'
+    (none: DllMain only) rundll32-style, with 'args' as its text. Returns
+    {"instructions", "cancelled", "path", "network", "program", "placed",
+    "dll", "command_line"}.
 
     No argument can hold a double quote (the command line has no escape for
     one), so 'args' cannot quote a program argument that has spaces."""
     words = [program, path]
     if max_instructions:
         words.append(max_instructions)
-    for key, value in (("args", args), ("cwd", cwd), ("registry", registry), ("root", root),
-                       ("place", place), ("start", start)):
+    for key, value in (("args", args), ("export", export), ("cwd", cwd), ("registry", registry),
+                       ("root", root), ("place", place), ("start", start)):
         if value:
             words.append("%s=%s" % (key, value))
     if host:

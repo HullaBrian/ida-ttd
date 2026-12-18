@@ -30,7 +30,9 @@ The [wiki](https://github.com/HullaBrian/ida-ttd/wiki) has the full instructions
 - A Python API
 
 Sogen recordings can also be **forked**: change registers or memory at any point and record what
-the program does next, then compare the two runs. See
+the program does next, then compare the two runs. `TTD > Backends > Record a program with Sogen`
+records a new run of a program, or of a 64-bit DLL: the DLL is loaded by a small host program,
+which can call one of its exports with the arguments you give it. See
 [Sogen TTD Features](https://github.com/HullaBrian/ida-ttd/wiki/Sogen-TTD-Features).
 
 ## Installation

@@ -497,6 +497,7 @@ namespace idattd
     {
         char    program[QMAXPATH] = {};
         qstring args;
+        qstring exp;                        // a DLL's export to call; empty: DllMain only
         char    cwd[QMAXPATH]     = {};
         char    out[QMAXPATH]     = {};
         sval_t  count             = 0;      // instruction limit; 0: until the program exits
@@ -513,7 +514,7 @@ namespace idattd
     // replaced unasked.
     static struct
     {
-        qstring program, args, cwd, root, hives, place = "C:\\ida-ttd";
+        qstring program, args, exp, cwd, root, hives, place = "C:\\ida-ttd";
         sval_t  count = 0;
         bool    asked = false;  // root holds an answer (perhaps "none")
     } g_recordAnswers;
@@ -525,6 +526,22 @@ namespace idattd
     {
         if ( f.program[0] == '\0' || !qfileexist(f.program) )
             return "Choose the program to record.";
+        bool is64 = false;
+        const PeFileKind kind = pe_file_kind(f.program, &is64);
+        if ( kind == PeFileKind::Dll )
+        {
+            if ( !is64 )
+                return "This is a 32-bit DLL. ida-ttd records DLLs in a 64-bit host program only.";
+            if ( dllhost_path().empty() )
+                return "ida-ttd-dllhost.exe, which runs a DLL for recording, is not beside the plugin "
+                       "(ida-ttd-tools). Reinstall ida-ttd.";
+            if ( f.exp.empty() && !f.args.empty() )
+                return "For a DLL, the arguments go to the export it calls. Name the export, or clear the arguments.";
+        }
+        else if ( !f.exp.empty() )
+        {
+            return "An export is called only when the program is a DLL. Clear DLL export.";
+        }
         if ( f.out[0] == '\0' )
             return "Choose the output file.";
         // The replay reads it as it goes: writing over it would change the
@@ -588,7 +605,8 @@ namespace idattd
             "Record a program with Sogen\n"
             "\n"
             "<#The program to run from its start#~P~rogram          :f:0:60::>\n"
-            "<#Passed to the program as typed#~A~rguments        :q::60::>\n"
+            "<#Passed to the program as typed. For a DLL, the text its export receives#~A~rguments        :q::60::>\n"
+            "<#For a DLL only. It runs in ida-ttd-dllhost.exe, which loads it and calls this export as rundll32 would, with the arguments as its text. Empty runs DllMain only#DLL e~x~port       :q::60::>\n"
             "<#Empty for the program's own folder#~W~orking folder   :F::60::>\n"
             "<#The new Sogen recording#~O~utput file      :f:1:60::>\n"
             "<#0 records until the program exits#~I~nstruction limit:D::16::>\n"
@@ -622,6 +640,7 @@ namespace idattd
         if ( f->program[0] != '\0' )
             timestamped_output(f->out, sizeof(f->out), f->program);
         f->args  = last.args;
+        f->exp   = last.exp;
         f->place = last.place;
         f->count = last.count;
         const RecordOptions defaults = recording_options();
@@ -629,10 +648,11 @@ namespace idattd
                   | (settings().sogen_start_now ? 4 : 0) | (defaults.log ? 8 : 0);
         for ( ;; )
         {
-            if ( ask_form(form, f->program, &f->args, f->cwd, f->out, &f->count, f->root, &f->place,
+            if ( ask_form(form, f->program, &f->args, &f->exp, f->cwd, f->out, &f->count, f->root, &f->place,
                           f->hives, &f->checks) <= 0 )
                 return false;
             f->place.trim2();
+            f->exp.trim2();
             const qstring problem = record_form_problem(*f, mgr);
             if ( !problem.empty() )
             {
@@ -649,6 +669,7 @@ namespace idattd
         }
         last.program = f->program;
         last.args    = f->args;
+        last.exp     = f->exp;
         last.cwd     = f->cwd;
         last.root    = f->root;
         last.hives   = f->hives;
@@ -677,6 +698,18 @@ namespace idattd
         req.rec.network      = (f.checks & 1) != 0;
         req.rec.elevated     = (f.checks & 2) != 0;
         req.rec.log          = (f.checks & 8) != 0;
+        // A DLL runs in ida-ttd-dllhost.exe, which loads it and calls the
+        // export.
+        if ( pe_file_kind(f.run_program.c_str()) == PeFileKind::Dll )
+        {
+            qstring err;
+            if ( !host_dll_request(&req, f.exp.c_str(), &err) )
+            {
+                warning("The DLL was not recorded: %s.", err.c_str());
+                return;
+            }
+            msg("[ida-ttd] recording the DLL in %s %s\n", req.application.c_str(), req.arguments.c_str());
+        }
         // Each time: consent for one program is not consent for the next.
         if ( f.root[0] == '\0' )
         {

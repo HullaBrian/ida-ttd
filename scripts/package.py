@@ -16,6 +16,8 @@ layout is the installed layout:
                                     source is (scripts/sogen_dist.py)
     ida-ttd-data/                   API metadata, found beside ida-ttd.dll
     ida-ttd-python/                 the ida_ttd module, found beside ida-ttd.dll
+    ida-ttd-tools/                  ida-ttd-dllhost.exe, the process a DLL runs
+                                    in when Sogen records it
     LICENSE, THIRD-PARTY-NOTICES.txt, README.md
     LICENSES/GPL-2.0-only.txt       the other license of the dual license
     ida-ttd-loader-setup/           a component: a PLUGIN_FIX plugin that
@@ -121,6 +123,8 @@ def main():
         "ida-ttd-python": ["ida_ttd.py", "ida_ttd_runtime.py", "ida_ttd_settings.py", "ida_ttd_qt.py",
                            "ida_ttd_graph.py", "ida_ttd_heatmap.py", "ida_ttd_calltree.py",
                            "ida_ttd_terminal.py"],
+        # msbuild/ittd-dllhost.vcxproj builds straight into it.
+        "ida-ttd-tools": ["ida-ttd-dllhost.exe"],
     }
     for folder, names in expected.items():
         if not names:

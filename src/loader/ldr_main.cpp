@@ -197,9 +197,29 @@ static bool is_exe(const qstring &name)
     return n > 4 && _stricmp(name.c_str() + n - 4, ".exe") == 0;
 }
 
+// A program that only hosts a DLL: ida-ttd's own (Record a program with
+// Sogen, given a DLL) and Windows' rundll32. The recording is of the DLL.
+static bool is_dll_host(const qstring &name)
+{
+    return _stricmp(name.c_str(), "ida-ttd-dllhost.exe") == 0
+        || _stricmp(name.c_str(), "rundll32.exe") == 0;
+}
+
+// Whether a module's file is Windows' own (under a Windows folder), so not
+// the DLL a host was started for.
+static bool is_windows_file(const ModuleInfo &m)
+{
+    qstring p = m.path.empty() ? m.name : m.path;
+    p.replace("/", "\\");
+    for ( char &c : p )
+        c = (char)qtolower(c);
+    return p.find("\\windows\\") != qstring::npos;
+}
+
 // The recorded program: the first .exe mapped (only system DLLs come earlier;
 // a Sogen recording maps win32u first), else the backend's main module, else
-// the first module.
+// the first module. When that .exe only hosts a DLL, the DLL: the first
+// module from outside Windows loaded after it.
 static const ModuleInfo *pick_main_module(ITraceBackend *backend,
                                           const std::vector<ModuleInfo> &mods)
 {
@@ -211,6 +231,20 @@ static const ModuleInfo *pick_main_module(ITraceBackend *backend,
     for ( const ModuleInfo &m : mods )
         if ( is_exe(m.name) && (best == nullptr || when(m) < when(*best)) )
             best = &m;
+    if ( best != nullptr && is_dll_host(best->name) )
+    {
+        const ModuleInfo *dll = nullptr;
+        for ( const ModuleInfo &m : mods )
+            if ( &m != best && !is_exe(m.name) && !is_windows_file(m) && when(*best) < when(m)
+              && (dll == nullptr || when(m) < when(*dll)) )
+                dll = &m;
+        if ( dll != nullptr )
+        {
+            msg("[ida-ttd] %s hosts %s in this recording: loading the DLL.\n", best->name.c_str(),
+                dll->name.c_str());
+            return dll;
+        }
+    }
     if ( best != nullptr )
         return best;
 
@@ -358,7 +392,8 @@ void idaapi load_file(linput_t * /*li*/, ushort neflags, const char *fileformatn
     // debugger_t::filetype.
     inf_set_filetype(f_PE);
     inf_set_baseaddr(0);
-    inf_set_dll(false);
+    // A DLL when the recording hosted one (pick_main_module).
+    inf_set_dll(!is_exe(main->name));
     set_imagebase(mainBase);
     set_compiler_id(COMP_MS);
     // The Windows SDK type library, as IDA's PE loader would choose. Left alone
