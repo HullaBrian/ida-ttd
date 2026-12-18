@@ -70,6 +70,16 @@ namespace idattd
         // the place of good code. True when anything changed.
         bool relayout_rewritten(ITraceCursor *playhead, ea_t lo, ea_t hi);
 
+        // The targets of the direct calls and jumps among 'executed' (sorted
+        // instruction addresses the recording ran) that IDA has as data or
+        // unexplored bytes, made code. The call ran, so its target did: IDA
+        // shows it as "call near ptr qword_X+9Dh" because auto-analysis made
+        // data of a dynamic region before the code there was written. Only
+        // where the recording holds every byte of the target's instruction
+        // at 'playhead''s position, and at most a few dozen a call. Returns
+        // how many targets were made code.
+        size_t make_executed_targets(ITraceCursor *playhead, const std::vector<ea_t> &executed);
+
     private:
         // From a code head whose bytes no longer decode to its length: the
         // instructions the bytes hold now, up to where they meet an old head

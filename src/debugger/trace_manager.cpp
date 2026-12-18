@@ -883,6 +883,11 @@ namespace idattd
         m_shownCaptured = false;
     }
 
+    size_t TraceManager::make_executed_targets(const std::vector<ea_t> &executed)
+    {
+        return m_cursor ? m_code.make_executed_targets(m_cursor.get(), executed) : 0;
+    }
+
     bool TraceManager::relayout_rewritten(ea_t lo, ea_t hi)
     {
         if ( !m_cursor )

@@ -159,6 +159,9 @@ namespace idattd
         // the stop checks around the instruction pointer itself. True when
         // anything changed.
         bool                       relayout_rewritten(ea_t lo, ea_t hi);
+        // CodeAnalyzer::make_executed_targets at the playhead. Only while
+        // stopped.
+        size_t                     make_executed_targets(const std::vector<ea_t> &executed);
         // Whether the last stop laid code out again (and so pseudocode built
         // from the old layout is stale); cleared by asking.
         bool                       take_code_relaid()

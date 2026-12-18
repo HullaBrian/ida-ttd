@@ -170,6 +170,72 @@ namespace idattd
         return n;
     }
 
+    size_t CodeAnalyzer::make_executed_targets(ITraceCursor *playhead, const std::vector<ea_t> &executed)
+    {
+        if ( playhead == nullptr )
+            return 0;
+        // A coverage sweep can return a whole module's instructions; the
+        // ones fixed are few (dynamic code IDA took for data), and each fix
+        // runs IDA's analysis over its span.
+        const size_t MAX_FIXES = 64;
+        std::set<ea_t> seen;
+        size_t made = 0;
+        for ( ea_t ea : executed )
+        {
+            if ( made >= MAX_FIXES )
+                break;
+            if ( !is_code(get_flags(ea)) || get_item_head(ea) != ea )
+                continue;
+            insn_t insn;
+            if ( decode_insn(&insn, ea) <= 0 )
+                continue;
+            // Calls and unconditional jumps: a conditional jump that ran
+            // need not have been taken.
+            const bool jump = (insn.get_canon_feature(PH) & CF_STOP) != 0;
+            if ( !is_call_insn(insn) && !jump )
+                continue;
+            const op_t &op = insn.ops[0];
+            if ( op.type != o_near || op.addr == BADADDR )
+                continue;
+            const ea_t t = op.addr;
+            if ( !seen.insert(t).second )
+                continue;
+            const flags64_t fl = get_flags(t);
+            if ( is_code(fl) && get_item_head(t) == t )
+                continue;                   // already an instruction there
+            if ( get_segment_ea(t) == BADADDR )
+                continue;
+            // A jump inside an instruction IDA laid out (an overlapping
+            // instruction trick) is left to the per-stop layout, which knows
+            // which of the two ran last.
+            if ( is_code(fl) )
+                continue;
+            // Only bytes the recording holds here: a placeholder zero decodes
+            // as "add [rax], al", which must not become the target's code.
+            insn_t tins;
+            uint8_t bytes[16];
+            std::vector<uint8_t> known;
+            playhead->read_memory(t, bytes, sizeof(bytes), &known);
+            const int len = decode_insn(&tins, t);     // IDA's bytes: the same memory
+            if ( len <= 0 || known.size() < (size_t)len )
+                continue;
+            bool all_known = true;
+            for ( int i = 0; i < len; i++ )
+                if ( known[(size_t)i] != ITTD_KNOWN_YES )
+                    all_known = false;
+            if ( !all_known )
+                continue;
+            force_insn(t);
+            if ( !is_code(get_flags(t)) )
+                continue;
+            plan_and_wait(t, t + DYN_LAYOUT_SPAN);
+            made++;
+            diag("executed %s at %llX: made code at its target %llX", is_call_insn(insn) ? "call" : "jump",
+                 (unsigned long long)ea, (unsigned long long)t);
+        }
+        return made;
+    }
+
     // FNV-1a of the first 'n' bytes at 'ea' (at most 64). Zero when they
     // cannot be read, which callers treat as "unchanged", so a failed read
     // never looks like a byte change.

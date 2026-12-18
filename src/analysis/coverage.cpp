@@ -883,6 +883,14 @@ namespace idattd
             paint(executed_other[j++], only_other);
         hide_wait_box();
 
+        // A direct call or jump that ran went somewhere that ran: where IDA
+        // has data there (a dynamic region it analyzed before the code was
+        // written), make it code, so the call reads as a call to a function.
+        const size_t made = mgr->make_executed_targets(executed);
+        if ( made != 0 )
+            msg("[ida-ttd] coverage: made code at the target of %llu executed call(s) or jump(s) "
+                "that IDA had as data.\n", (uint64_t)made);
+
         if ( out != nullptr )
             *out = res;
         return true;
