@@ -4,6 +4,7 @@
 #include "common/symsrv.h"
 #include "common/local_path.h"
 #include "analysis/query_runner.h"
+#include "plugin/settings.h"
 
 namespace idattd
 {
@@ -102,6 +103,28 @@ namespace idattd
         return h | 1;   // a readable table is never zero
     }
 
+    // A module's debugger segment name: its file name with the extension
+    // kept ("kernel32_dll" says more than "kernel32"), and anything not legal
+    // in an IDA name made an underscore. A name longer than 'max' (0: no
+    // limit), such as a sample called by its SHA-256, keeps the start of its
+    // stem and the whole extension ("e3b0c44298fc1c14_exe" at 20): every segment
+    // of the module carries the name, and the module list keeps it whole.
+    static std::string segment_ident(const std::string &file, size_t max)
+    {
+        std::string ident = file;
+        for ( char &c : ident )
+            if ( !qisalnum(c) && c != '_' )
+                c = '_';
+        if ( max == 0 || ident.length() <= max )
+            return ident;
+        size_t dot = file.rfind('.');
+        std::string ext = dot != std::string::npos && dot != 0 ? ident.substr(dot) : std::string();
+        // An extension that would leave no room for the stem is cut with it.
+        if ( ext.length() + 1 > max )
+            ext.clear();
+        return ident.substr(0, max - ext.length()) + ext;
+    }
+
     void ModuleRegistry::bind(ITraceBackend *backend, bool is64, const char *target_name)
     {
         reset();
@@ -139,14 +162,7 @@ namespace idattd
                 s.base = m.base;
                 s.file = ln.file;
                 s.name = ln.name;
-                // The segment identifier keeps the extension ("kernel32_dll"
-                // says more than "kernel32"); anything not legal in an IDA
-                // name becomes an underscore.
-                std::string ident = bn;
-                for ( char &c : ident )
-                    if ( !qisalnum(c) && c != '_' )
-                        c = '_';
-                s.ident = ident.c_str();
+                s.ident = segment_ident(bn, (size_t)settings().segment_name_max).c_str();
             }
             ea_t end = m.base + (ea_t)m.size;
             if ( end > s.end )

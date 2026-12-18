@@ -32,6 +32,7 @@ namespace idattd
         bool     diagnostics_log   = true;
         bool     memmap_flag_code  = true;      // highlight executable memory outside modules
         bool     syscalls_decode_all = true;    // decode every syscall's arguments when listing them
+        uint64   segment_name_max  = 32;        // longest module segment name; 0: no limit
     };
 
     const Settings &settings();

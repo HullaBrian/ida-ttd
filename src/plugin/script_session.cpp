@@ -262,7 +262,8 @@ namespace idattd
            .str("sogen_emulation_root", s.sogen_emulation_root)
            .boolean("diagnostics_log", s.diagnostics_log)
            .boolean("memmap_flag_code", s.memmap_flag_code)
-           .boolean("syscalls_decode_all", s.syscalls_decode_all);
+           .boolean("syscalls_decode_all", s.syscalls_decode_all)
+           .str("segment_name_max", qstring().sprnt("%llu", (unsigned long long)s.segment_name_max));
     }
 
     // ------------------------------------------------------------------ commands

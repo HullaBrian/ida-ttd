@@ -38,7 +38,7 @@ namespace idattd
                                    "fork_instructions registry_folder diagnostics_log memmap_flag_code syscalls_decode_all "
                                    "sogen_network sogen_checkpoint_interval sogen_record_reads "
                                    "sogen_record_writes sogen_record_executes sogen_elevated sogen_log "
-                                   "sogen_emulation_root sogen_start_now";
+                                   "sogen_emulation_root sogen_start_now segment_name_max";
 
     static bool parse_bool(const qstring &v, bool *out)
     {
@@ -98,6 +98,8 @@ namespace idattd
         }
         if ( key == "fork_instructions" )
             return parse_count(value, &s->fork_instructions);
+        if ( key == "segment_name_max" )
+            return parse_count(value, &s->segment_name_max);
         if ( key == "sogen_checkpoint_interval" )
             return parse_count(value, &s->sogen_checkpoint_interval);
         if ( key == "sogen_network" )
