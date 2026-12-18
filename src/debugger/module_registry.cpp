@@ -115,10 +115,14 @@ namespace idattd
         for ( char &c : ident )
             if ( !qisalnum(c) && c != '_' )
                 c = '_';
+        // IDA puts an underscore before a name that starts with a digit (a
+        // sample named by its hash); put it there first, so the cap counts it.
+        if ( !ident.empty() && qisdigit(ident[0]) )
+            ident.insert(0, 1, '_');
         if ( max == 0 || ident.length() <= max )
             return ident;
         size_t dot = file.rfind('.');
-        std::string ext = dot != std::string::npos && dot != 0 ? ident.substr(dot) : std::string();
+        std::string ext = dot != std::string::npos && dot != 0 ? ident.substr(dot + (ident.length() - file.length())) : std::string();
         // An extension that would leave no room for the stem is cut with it.
         if ( ext.length() + 1 > max )
             ext.clear();

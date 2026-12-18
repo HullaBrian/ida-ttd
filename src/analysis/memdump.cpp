@@ -135,6 +135,11 @@ namespace idattd
         ITraceCursor *cur = mgr->cursor();
         const uint64_t total = (uint64_t)(hi - lo);
 
+        // Refused before the file is opened, which would empty a file of the
+        // same name that this dump then never writes.
+        if ( mode == DumpMode::Pe && !starts_with_pe(mgr, lo) )
+            return fail("the range does not start with a PE header the recording holds");
+
         FILE *f = qfopen(path, "wb");
         if ( f == nullptr )
         {
