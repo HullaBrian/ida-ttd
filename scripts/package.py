@@ -15,7 +15,8 @@ layout is the installed layout:
         ida-ttd-sogen-licenses/     with its license, notices and where its
                                     source is (scripts/sogen_dist.py)
     ida-ttd-data/                   API metadata, found beside ida-ttd.dll
-    ida-ttd-python/                 the ida_ttd module, found beside ida-ttd.dll
+    ida-ttd-python/                 the ida_ttd module, found beside ida-ttd.dll,
+                                    and scripting.md, the IDA MCP's guides
     ida-ttd-tools/                  ida-ttd-dllhost.exe, the process a DLL runs
                                     in when Sogen records it
     LICENSE, THIRD-PARTY-NOTICES.txt, README.md
@@ -37,6 +38,8 @@ import argparse
 import json
 import pathlib
 import zipfile
+
+import ida_ttd_reference
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 SETUP = "ida-ttd-loader-setup"
@@ -122,7 +125,9 @@ def main():
         "ida-ttd-data": sorted(p.name for p in (REPO / "data").glob("*.bin")),
         "ida-ttd-python": ["ida_ttd.py", "ida_ttd_runtime.py", "ida_ttd_settings.py", "ida_ttd_qt.py",
                            "ida_ttd_graph.py", "ida_ttd_heatmap.py", "ida_ttd_calltree.py",
-                           "ida_ttd_terminal.py"],
+                           "ida_ttd_terminal.py",
+                           # The IDA MCP's guides, and the page they are cut from.
+                           "ida_ttd_reference.py", "scripting.md"],
         # msbuild/ittd-dllhost.vcxproj builds straight into it.
         "ida-ttd-tools": ["ida-ttd-dllhost.exe"],
     }
@@ -137,6 +142,13 @@ def main():
     missing = [str(src) for _, src in files if not src.is_file()]
     if missing:
         raise SystemExit("missing from the build:\n  " + "\n  ".join(missing))
+    # The guides are cut from the page by its headings: one renamed or added
+    # without ida_ttd_reference.py fails here, not in the user's IDA.
+    page = build / "ida-ttd-python" / ida_ttd_reference.PAGE
+    try:
+        ida_ttd_reference.guides(page.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise SystemExit(str(e))
 
     out.mkdir(parents=True, exist_ok=True)
     dest = out / "ida-ttd.zip"

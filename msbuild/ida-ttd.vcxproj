@@ -212,9 +212,10 @@
     <Copy SourceFiles="@(ApiMetadata)" DestinationFolder="$(OutDir)ida-ttd-data" SkipUnchangedFiles="true" />
   </Target>
   <!-- The ida_ttd Python module, in plugins\ida-ttd-python\, which the plugin
-       puts on IDAPython's sys.path. -->
+       puts on IDAPython's sys.path. scripting.md goes with it: it is what
+       ida_ttd_reference.py makes the IDA MCP's guides from. -->
   <Target Name="CopyPythonModule" AfterTargets="Build">
-    <Copy SourceFiles="$(RepoRoot)scripts\ida_ttd.py;$(RepoRoot)scripts\ida_ttd_runtime.py;$(RepoRoot)scripts\ida_ttd_settings.py;$(RepoRoot)scripts\ida_ttd_qt.py;$(RepoRoot)scripts\ida_ttd_graph.py;$(RepoRoot)scripts\ida_ttd_heatmap.py;$(RepoRoot)scripts\ida_ttd_calltree.py;$(RepoRoot)scripts\ida_ttd_terminal.py" DestinationFolder="$(OutDir)ida-ttd-python" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(RepoRoot)scripts\ida_ttd.py;$(RepoRoot)scripts\ida_ttd_runtime.py;$(RepoRoot)scripts\ida_ttd_settings.py;$(RepoRoot)scripts\ida_ttd_qt.py;$(RepoRoot)scripts\ida_ttd_graph.py;$(RepoRoot)scripts\ida_ttd_heatmap.py;$(RepoRoot)scripts\ida_ttd_calltree.py;$(RepoRoot)scripts\ida_ttd_terminal.py;$(RepoRoot)scripts\ida_ttd_reference.py;$(RepoRoot)docs\scripting.md" DestinationFolder="$(OutDir)ida-ttd-python" SkipUnchangedFiles="true" />
   </Target>
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

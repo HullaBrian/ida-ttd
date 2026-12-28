@@ -120,6 +120,13 @@ IDA  <->  plugin (ida-ttd.dll)  <->  ITraceBackend  <->  backend DLL (C ABI)
   (`plugin/settings.h`, whose defaults must match the JSON). Without
   `ida-settings` the defaults apply. TTD > Settings... opens the IDA
   Settings Editor.
+- **`scripts/ida_ttd_reference.py`**: publishes `docs/scripting.md` to the
+  IDA MCP's `reference` tool (ida-nexus 0.15.0's `register_reference`), one
+  guide per task; the build copies the page beside it. Called when the plugin
+  loads and unloads. Every heading of the page is in `GUIDES` or `OMITTED`:
+  add or rename one there too, or `scripts/package.py` fails. Keep generic
+  words ("memory", "strings") out of titles and keywords: the guides are
+  searched in every database, and would outrank IDA's own API.
 - **`scripts/ida_ttd_qt.py`**: the few Qt changes the SDK has no call for
   (a toolbar button's width, a submenu's icon, whether the theme is dark),
   called from C++ through IDAPython. Put such code here, not in C strings.

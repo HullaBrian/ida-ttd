@@ -27,7 +27,8 @@ The [wiki](https://github.com/HullaBrian/ida-ttd/wiki) has the full instructions
 - The terminal as it stood at any position: what the program printed and read
 - Recovered strings and buffers, self-modifying code
 - Indirect calls resolved, and executed code highlighted in the disassembly and the decompiler
-- A Python API
+- A Python API, which AI agents using the [IDA MCP](https://github.com/HexRaysSA/ida-mcp) find
+  through its `reference` tool (ida-mcp 20261222 or later)
 
 Sogen recordings can also be **forked**: change registers or memory at any point and record what
 the program does next, then compare the two runs. `TTD > Backends > Record a program with Sogen`

@@ -289,6 +289,7 @@ namespace idattd
         // registration is never doubled.
         bool m_actionsRegistered = false;
         bool m_pythonSeen = false;      // IDAPython was loaded when the settings were read
+        bool m_guidesPublished = false; // the MCP reference has this plugin's guides
         bool m_tearingDown = false;     // in the destructor: no menu rebuilds
 
         // IDA's own icons for the re-skinned movement actions, captured the

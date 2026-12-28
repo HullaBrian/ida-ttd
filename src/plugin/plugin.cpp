@@ -50,6 +50,18 @@ namespace idattd
         return true;
     }
 
+    // The guides the IDA MCP's reference tool finds (scripts/
+    // ida_ttd_reference.py), published when the plugin loads and taken back
+    // when it goes. Without ida-nexus, which holds them, both do nothing.
+    static bool publish_guides()
+    {
+        qstring err;
+        if ( call_py("ida_ttd_reference", "register", {}, &err) )
+            return true;
+        msg("[ida-ttd] could not add ida-ttd's guides to the IDA MCP's reference: %s\n", err.c_str());
+        return false;
+    }
+
     static int idaapi pdb_poll_cb(void *ud);     // below
 
     // The live plugin. A request queued with execute_ui_requests can outlive
@@ -77,6 +89,8 @@ namespace idattd
         // already loaded if present at all.
         m_pythonSeen = register_python_module();
         load_settings();
+        if ( m_pythonSeen )
+            m_guidesPublished = publish_guides();
 
         configure_debugger(m_debugger, inf_is_64bit());
         m_tracer.set_manager(&m_mgr);
@@ -160,6 +174,12 @@ namespace idattd
         // reach it while it goes away.
         symsrv_shutdown();
         remove_script_api();
+        // Nor should the MCP's reference go on describing it.
+        if ( m_guidesPublished )
+        {
+            qstring err;
+            call_py("ida_ttd_reference", "unregister", {}, &err);
+        }
         // The Fork manager holds this plugin's action context.
         close_fork_manager();
         m_refocusTimer.cancel();
@@ -233,6 +253,7 @@ namespace idattd
         {
             m_pythonSeen = true;
             load_settings();
+            m_guidesPublished = publish_guides();
         }
     }
 }

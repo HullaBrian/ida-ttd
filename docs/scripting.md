@@ -54,7 +54,10 @@ ensure_loaded()
 
 - **Numbers** -- addresses, register values, sizes, results -- are ints. The
   fields each answer lists in its `"_hex"` are converted, recursively, so text
-  that happens to read `"0x41"` stays text.
+  that happens to read `"0x41"` stays text. Two things stay text although they
+  often hold a number: the arguments and return values of `calls_to`, and the
+  `value` of `origin`, `origin_graph` and `inputs` (`"0x..."` up to 8 bytes,
+  plain hex bytes for a longer one, `"?"` where unknown).
 - **Memory** is `bytes`. Bytes the recording does not hold read as zero.
 - **Positions** stay strings in the recording's own syntax: `"1A:2F"`
   (Sequence:Steps) for Microsoft TTD, a decimal step count for Sogen. Pass them
@@ -90,7 +93,10 @@ s.segments()                    # IDA's segments, debugger ones included
 s.stop()                        # end the session
 ```
 
-Every movement waits for the stop and returns where it stopped.
+Every movement waits for the stop and returns where it stopped. It waits a
+minute at most, or the `timeout=` it is given (seconds; `start()` waits two
+minutes): an answer with `timed_out` means the replay is still moving. One
+`read` takes at most 0x10000 bytes, here and on a `Recording`.
 
 ## Whole-recording questions
 
@@ -102,16 +108,16 @@ session or in the database, and answer at once the next time.
 | Call | Each entry | Notes |
 | --- | --- | --- |
 | `s.syscalls(limit)` | `pos`, `tid`, `number`, `name`, `result`, `args` (the first four) | |
-| `s.calls_to(target, limit)` | `func`, `name`, `pos`, `end`, `tid`, `args`, `ret` | `target` is an address or `"module!Glob*"`. Arguments follow a prototype you set in IDA (Y) first, then the Win32/phnt metadata where it has the function, then IDA's own or guessed type: each is text (`"PAGE_READWRITE"`, `"0x1524B8F8A0 -> 2"`) or, where it is a plain number, an int |
-| `s.accesses(lo, hi, kinds, limit)` | `pos`, `pc`, `addr`, `size`, `tid`, `kind` | every read (`"r"`), write (`"w"`) and execute (`"x"`) of `[lo, hi)`; `hi` defaults to `lo + 1` |
-| `s.origin(what, size, at, through)` | `what`, `value`, `at`, `kind`, `by_pos`, `by_pc`, `insn`, `note` | where a value came from, as of the current position or `at`; see below |
-| `s.origin_graph(what, size, at, max_nodes)` | `nodes` (as `origin`, plus `combined`), `edges` (`from`, `to`, `input`), `truncated` | every chain at once; see below |
+| `s.calls_to(target, limit)` | `func`, `name`, `pos`, `end`, `tid`, `args`, `ret` | `target` is an address or `"module!Glob*"`. Arguments follow a prototype you set in IDA (Y) first, then the Win32/phnt metadata where it has the function, then IDA's own or guessed type. Each argument, and `ret`, is text: `"PAGE_READWRITE"`, `"0x1524B8F8A0 -> 2"`, `"0x40"` |
+| `s.accesses(lo, hi, kinds, limit)` | `pos`, `pc`, `addr`, `size`, `tid`, `kind` | every read (`"r"`), write (`"w"`) and execute (`"x"`) of `[lo, hi)`; `hi` defaults to `lo + 1`, `kinds` to `"rw"` |
+| `s.origin(what, size, at, through)` | `what`, `value`, `at`, `kind`, `by_pos`, `by_pc`, `insn`, `note`, `combined` | where a value came from, as of the current position or `at`; see below |
+| `s.origin_graph(what, size, at, max_nodes)` | `nodes` (as `origin`), `edges` (`from`, `to`, `input`), `truncated` | every chain at once; see below |
 | `s.inputs(at)` | `what`, `value`, `address`, and `reg` or `addr` and `size` | what the instruction about to run at `at` (default: the current position) read |
 | `s.handles(limit)` | `handle`, `type`, `name`, `opened`, `by`, `closed` | every handle the program opened and closed; `opened` is empty for one opened before the recording, `closed` for one still open at the end (or whose `handle`, 0, could not be recovered) |
-| `s.memory_map(limit)` | `base`, `size`, `protect`, `type`, `use`, `since` | the address space at the current position |
+| `s.memory_map(limit)` | `base`, `size`, `protect`, `type`, `use`, `since`, `in_module` | the address space at the current position |
 | `s.dump(lo, hi, path, pe)` | (one answer) `path`, `written`, `unknown`, `unknown_ranges`, `sections`, `unknown_list` | writes `[lo, hi)` as it is at the current position to `path`, replacing it; bytes the recording does not hold are zero and listed in `path.unknown.txt`. `pe=True` rewrites the headers of a PE image as mapped (each section's file offset is its address, the image base where it was mapped), so the file loads with the recorded addresses |
 | `s.self_modifying(limit)` | `address`, `size`, `written`, `writer`, `first_run`, `runs` | code the program wrote and then ran |
-| `s.strings(min_length, limit)` | `pos`, `address`, `wide`, `text` | every string the program had in memory |
+| `s.strings(min_length, limit)` | `pos`, `address`, `wide`, `text` | every string the program had in memory, of 8 characters or more by default |
 | `s.buffers(limit)` | `address`, `size`, `kind`, `first`, `last`, `writer`, `writes`, `preview` | every buffer it filled |
 | `s.find_bytes(pattern, text, wide, depth, checks, limit)` | `address`, `first`, `match` (the bytes that matched, hex, at most 32), `writer` (absent unless the program wrote it), `system`, `image`, `start` | every address `pattern` appeared at in memory, and when it was first seen there; see below |
 | `s.terminal(limit, upto)` | `pos`, `stream` (`out`, `err`, `in`), `api`, `tid`, `site`, `text`, `cut`; and `output`, the written text joined | what the program wrote to its console and standard output and error, and read from standard input (calls to `WriteFile`, `WriteConsoleA/W`, `ReadFile`, `ReadConsoleA/W` on those handles); `upto`: only up to the current position |
@@ -185,13 +191,13 @@ console handle) counts as output.
 ```python
 s.goto("3A:46")
 for hop in s.origin("rax"):         # or s.origin(0x1524B8F8D8, 8) for memory
-    print(hop["what"], hex(hop["value"]), hop["kind"], hop["by_pos"], hop["insn"], hop["note"])
+    print(hop["what"], hop["value"], hop["kind"], hop["by_pos"], hop["insn"], hop["note"])
 ```
 
 ```
-rax                      0x1585a77d940  copied  3A:38  mov rax, rbx           copied from rbx
-rbx                      0x1585a77d940  copied  3A:2B  mov rbx, [rsp+48h]     copied from [0x1524B8F8D8], 8 bytes
-[0x1524B8F8D8], 8 bytes  0x1585a77d940  copied  3A:B   mov [rsp+10h], rbx     copied from rbx
+rax                      0x1585A77D940  copied  3A:38  mov rax, rbx           copied from rbx
+rbx                      0x1585A77D940  copied  3A:2B  mov rbx, [rsp+48h]     copied from [0x1524B8F8D8], 8 bytes
+[0x1524B8F8D8], 8 bytes  0x1585A77D940  copied  3A:B   mov [rsp+10h], rbx     copied from rbx
 ...
 ```
 
@@ -211,8 +217,10 @@ computation instead. The stack pointer is not followed. The chain ends with
 | `system` | a syscall's result, or memory a syscall wrote (`note` names it) |
 | `unchanged` | never changed in what was searched: since the thread began, or from the start of the recording |
 
-Registers are named as in IDA (`rax`, `eax`, `al`, `r12d`, `xmm0`); memory is an
-address and a size up to 64 bytes.
+Registers are named as in IDA (`rax`, `r12`, `xmm0`); a narrower name (`eax`,
+`al`, `r12d`) asks about the whole 64-bit register. Memory is an address and a
+size up to 64 bytes. A chain has at most 40 hops; `cancelled` and `failed` are
+the other ways one ends early.
 
 A chain that ends at `computed` is where the value was made from several
 values. `s.inputs(hop["by_pos"])` lists what that instruction read, as it stood
@@ -224,7 +232,7 @@ position:
 ```python
 hop = s.origin("rax")[-1]           # lea rax, [rdi+0Dh], inc rdi, then sub rdi, rcx
 for i in s.inputs(hop["by_pos"]):
-    print(i["what"], hex(i["value"]), "(address)" if i["address"] else "")
+    print(i["what"], i["value"], "(address)" if i["address"] else "")
 s.origin("rdi", at=hop["by_pos"])   # follow one of them
 ```
 
@@ -261,11 +269,11 @@ for page in h["pages"]:             # one per page touched, in address order
 
 ```python
 with ida_ttd.Recording(r"C:\traces\sample.run") as r:
-    r.info                          # what opening it reported: the backend and the recording
+    r.info                          # the backend that opened it (ida_ttd.call("drv.info") has more)
     r.modules(); r.threads(); r.timeline()
 
     r.seek("first")                 # or "last", or a position
-    r.step(); r.step_over(back=True)
+    r.step(); r.step_over(back=True); r.step_out(); r.run_to(0x7FF6A0011234)
     r.where()                       # pos, tid, pc, sp
     r.regs()["rip"]
     r.read(0x7FF6A0010000, 16)
@@ -283,6 +291,42 @@ One recording at a time: a second `Recording` closes the first, which then
 raises instead of driving the new one. `close()` it, or use `with`. It has a
 backend instance of its own, so it can be the same recording the session is
 replaying.
+
+## Recording and forking with Sogen
+
+`ida_ttd.record()` runs a program from its start in Sogen's emulator and records
+it, as TTD > Backends > Record a program with Sogen does. No recording has to be
+open, and the plugin needs its Sogen backend:
+
+```python
+r = ida_ttd.record(r"C:\samples\a.exe", r"C:\traces\a.sogttd", 1000000,
+                   root=r"C:\emu-root", place=r"C:\ida-ttd")
+r["instructions"], r["path"]
+```
+
+The third argument is how many instructions to record (0, the default: until the
+program exits). With `root`, an emulation root, the program sees only the files
+in it; `place` copies a program from outside the root into that guest folder
+first, and `replace=True` overwrites a different file already there. Without
+`root` the program runs **against this machine's own files**, which needs
+`host=True`: ask the user before passing it, above all for malware. The other
+arguments are `args`, `cwd`, `registry` (the hives folder), `start` (`"now"`,
+`"1970"` or a UTC `"YYYY-MM-DDTHH:MM:SS"`), `export` (the export to call when
+the program is a 64-bit DLL), `elevated`, `log`, and `net`,
+`checkpoint_interval` and `access`, which default to the Sogen settings.
+`net=True` gives the program the real network.
+
+A fork is recorded from the position a Sogen recording's session is at, with
+registers or memory changed:
+
+```python
+f = ida_ttd.call("an.fork", r"C:\traces\fork.sogttd", 0x4E20, "rax=1", "mem:14000A000=90 90")
+ida_ttd.call("switch", f["path"])       # replay the fork in this database
+```
+
+A fork of a recording made against the host needs the word `host`, with the
+same caution. `an.record`, `an.fork` and the `an.fork*` commands are described
+under [The analyses](#the-analyses-an).
 
 ## Examples
 
@@ -388,8 +432,9 @@ returns the same JSON as a string.
   A `MAX` given is hex, as every number is; left out, the default depends on
   the command: 200 entries for most listings, 50 for `an.syscalls`,
   `an.selfmod`, `an.strings`, `an.buffers`, `an.bytes` and `an.calltree`,
-  40 for `an.trace` and `an.memmap`, 400 for `segments` and
-  100000 for `an.terminal` (all decimal).
+  40 for `an.trace` and `an.memmap`, 5 for `an.decode`, 400 for `segments` and
+  100000 for `an.terminal` (all decimal). `drv.insns` lists 32 instructions,
+  and `an.callsites` at most 64 comments.
 
 ### A recording without a session: drv.*
 
@@ -435,7 +480,7 @@ given here instead of in a dialog.
 | `an.search LO HI [rwx] [MAX]` | Search memory accesses |
 | `an.coverage LO HI [COLOR]` | measure coverage and color what ran |
 | `an.callsites LO HI` | annotate indirect calls; lists the comments it wrote |
-| `an.trace EA [MAX]` | find all calls to a function, with arguments and return values |
+| `an.trace EA\|module!Glob* [MAX]` | find all calls to a function, or to every function a pattern matches, with arguments and return values |
 | `an.memmap [MAX] [rebuild]` | the session's memory map, the one IDA's segments and the Memory map window use: built (and saved) if the database has none, again with `rebuild`; the regions as they stand at the playhead |
 | `an.calltree [MAX]` | the calls the function at the playhead made during this run of it, nested (depth), from its entry to its return |
 | `an.syscalls [MAX]` | the recording's syscalls, with result and first four arguments |
@@ -460,9 +505,9 @@ given here instead of in a dialog.
 | `an.forget PATH` | take a fork out of the graph; its file stays |
 | `an.forkhere` | make the playhead a fork (TTD > Fork here); change it with IDA's own calls (`ida_dbg.set_reg_val`, `ida_dbg.write_dbg_memory`), which only succeed at the fork's position |
 | `an.forkdraft` | the fork being prepared: its position, whether the playhead is there, and its register and memory changes |
-| `an.forkrecord PATH N [registry=DIR] [strict] [host]` | record the fork being prepared: replay to it, apply its changes, record N (hex) instructions (0: to the end) into PATH. The error says `(needs host)`, `(needs registry=DIR)` or `(wrong hives: ...)` when that is what stopped it; `anyregistry` replays with hives that are not the recording's |
+| `an.forkrecord PATH N [registry=DIR] [root=DIR] [strict] [host] [anyregistry]` | record the fork being prepared: replay to it, apply its changes, record N (hex) instructions (0: to the end) into PATH. The error says `(needs host)`, `(needs registry=DIR)` or `(wrong hives: ...)` when that is what stopped it; `anyregistry` replays with hives that are not the recording's |
 | `an.forkdiscard` | drop the fork being prepared |
-| `an.fork PATH N [registry=DIR] [strict] [host] [REG=V ...] [mem:EA=HEX ...]` | fork the recording at the playhead (Sogen): replay to it, apply the changes, record N (hex) instructions (0: to the end) into PATH |
+| `an.fork PATH N [registry=DIR] [root=DIR] [strict] [host] [anyregistry] [REG=V ...] [mem:EA=HEX ...]` | fork the recording at the playhead (Sogen): replay to it, apply the changes, record N (hex) instructions (0: to the end) into PATH |
 | `an.record PROGRAM PATH [N] [args="..."] [export=NAME] [cwd=DIR] [registry=DIR] [root=DIR] [host] ...` | run PROGRAM from its start in Sogen's emulator and record N (hex; none or 0: until it exits) instructions into PATH (TTD > Backends > Record a program with Sogen). Works with no recording open. With `root=DIR`, `place=GUESTDIR` (such as `C:\ida-ttd`) copies a program from outside the root into it first, and `replace` overwrites a different file already there. Without `root=DIR` it runs against this machine's files and needs `host`; the hives are `registry=DIR`, else the first known folder holding some. `start=now`, `start=1970` or `start=YYYY-MM-DDTHH:MM:SS` (UTC) is the date the program starts at (default: the `sogen_start_now` setting). A 64-bit DLL as PROGRAM runs in `ida-ttd-dllhost.exe` (beside the plugin, copied beside the DLL in a root), which loads it and calls `export=NAME` (none: DllMain only; `#N` for an ordinal) rundll32-style, with `args=` as the export's text; the answer's `dll` and `command_line` say what ran. The error says `(needs host or root=DIR)` or `(needs registry=DIR)` |
 
 The fork, scan and record commands also take the recording options, over the
@@ -499,6 +544,17 @@ import ida_ttd
 s = ida_ttd.Session()
 ida_ttd.call("state")
 ```
+
+The MCP's `reference` tool knows this page. From ida-mcp 20261222 (ida-nexus
+0.15.0) a plugin can add its own documents to what that tool searches, and
+ida-ttd adds this one when it loads, cut into guides (`ida_ttd`,
+`ida_ttd.session`, `ida_ttd.queries`, `ida_ttd.origin` and so on). An agent
+that asks `reference("time travel debugging")` or `reference("syscalls")` finds
+them with nothing in its prompt about ida-ttd. With no database open the MCP
+answers from a copy it keeps for a day: after installing or updating ida-ttd,
+`uvx ida-nexus reference --refresh` renews it. Run that from a normal prompt:
+from an administrator's, the copy's folder can end up closed to the MCP. With an
+older ida-nexus, or none, nothing is added.
 
 Without the plugin, or with `IDA_NEXUS_IDALIB_ONLY=1`, the worker is idalib in
 the MCP server's own Python. That may not load ida-ttd, nor see IDA's packages;
