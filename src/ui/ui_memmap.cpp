@@ -1,9 +1,9 @@
 // The reconstructed memory map: the change timeline, the map at the playhead,
 // and re-reading memory from the recording.
 #include "ui/ui.h"
+#include "core/diag.h"
 #include "ui/names.h"
 #include "plugin/settings.h"
-#include "ui/icons.hh"
 
 #include <expr.hpp>
 
@@ -271,8 +271,7 @@ namespace idattd
         MemoryMapChooser *ch = new MemoryMapChooser(mgr());
         // Opened on the instruction pointer's region.
         ch->get_count();
-        const ssize_t pc = ch->pc_row();
-        ch->choose(pc != chooser_base_t::NO_SELECTION ? pc : 0);
+        ch->open();
         return 1;
     }
 
@@ -311,23 +310,26 @@ namespace idattd
     // refresh_open to move its selection.
     static MemoryMapChooser *g_openMap = nullptr;
 
-    // The mark on the instruction pointer's row: the Continue glyph, loaded
-    // once.
-    static int pc_icon()
-    {
-        static int icon = -2;
-        if ( icon == -2 )
-            icon = load_custom_icon(icon_continue_svg, (unsigned)(sizeof(icon_continue_svg) - 1), "svg");
-        return icon;
-    }
-
     MemoryMapChooser::MemoryMapChooser(TraceManager *mgr)
         : ListingChooser(mgr, CH_CAN_EDIT | CH_CAN_REFRESH | CH_FORCE_DEFAULT, qnumber(g_am_widths),
                          g_am_widths, g_am_header, TITLE)
     {
         popup_names[POPUP_EDIT]    = "Travel to where it was allocated";
         popup_names[POPUP_REFRESH] = "Refresh";
+    }
+
+    const void *MemoryMapChooser::get_obj_id(size_t *len) const
+    {
+        *len = strlen(TITLE);
+        return TITLE;
+    }
+
+    ssize_t MemoryMapChooser::open()
+    {
+        // Before choose(): if IDA does not open the listing it deletes this
+        // object, and the destructor clears the pointer again.
         g_openMap = this;
+        return choose(m_pcRow != NO_SELECTION ? m_pcRow : 0);
     }
 
     MemoryMapChooser::~MemoryMapChooser()
@@ -377,8 +379,7 @@ namespace idattd
         refresh_chooser(TITLE);
         // Move the selection to the instruction pointer's region, but only
         // when it entered another one: within a region the user's own
-        // selection stays where they put it. choose() on the open listing
-        // only positions its cursor (CH_FORCE_DEFAULT).
+        // selection stays where they put it.
         MemoryMapChooser *ch = g_openMap;
         if ( ch == nullptr )
             return;
@@ -390,7 +391,20 @@ namespace idattd
         if ( base == ch->m_followedBase )
             return;
         ch->m_followedBase = base;
-        ch->choose(n);
+        // The SDK moves an open listing's cursor through a second chooser
+        // with the same get_obj_id: choose() finds the open one, moves its
+        // cursor (CH_FORCE_DEFAULT), deletes the second and returns
+        // ALREADY_EXISTS. Never pass the open chooser itself: IDA takes
+        // over what it is given, the open listing lost its chooser, and IDA
+        // crashed drawing it.
+        MemoryMapChooser *at = new MemoryMapChooser(ch->m_mgr);
+        at->get_count();
+        diag("memory map: following to row %d", (int)n);
+        const ssize_t r = at->choose(n);
+        // Not expected; but if IDA opened it after all, it is the listing now.
+        if ( r == 0 )
+            g_openMap = at;
+        diag("memory map: followed (%d)", (int)r);
     }
 
     // IDA asks for the count first whenever it redraws, so the rows follow
@@ -401,7 +415,7 @@ namespace idattd
         return m_rows.size();
     }
 
-    void idaapi MemoryMapChooser::get_row(qstrvec_t *cols, int *icon,
+    void idaapi MemoryMapChooser::get_row(qstrvec_t *cols, int *,
                                           chooser_item_attrs_t *attrs, size_t n) const
     {
         if ( row(n) == nullptr )
@@ -416,17 +430,6 @@ namespace idattd
             cols->at(3) = protection_text(r.protect);
         cols->at(4) = region_type_name(r.type);
         cols->at(5) = r.use;
-        // Where the instruction pointer is: an icon, and the words in the
-        // Use column too, since a theme can make the icon hard to see.
-        const bool executing = (ssize_t)n == m_pcRow;
-        if ( executing )
-        {
-            if ( icon != nullptr )
-                *icon = pc_icon();
-            cols->at(5).insert(0, r.use.empty() ? "\xE2\x96\xB6 executing here" : "\xE2\x96\xB6 executing here; ");
-            if ( attrs != nullptr )
-                attrs->flags |= CHITEM_BOLD;
-        }
         if ( r.since.is_valid() )
             cols->at(6) = format_position(r.since);
 
@@ -437,8 +440,12 @@ namespace idattd
             if ( (perm & SEGPERM_EXEC) != 0 && (perm & SEGPERM_WRITE) != 0 )
                 attrs->flags |= CHITEM_BOLD;
         }
-        if ( attrs != nullptr && settings().memmap_flag_code && is_code_outside_modules(r) )
-            attrs->color = theme_is_dark() ? 0x2A2A5C : 0xC8D2FF;   // muted red (0xBBGGRR)
+        // Colors are 0xBBGGRR. The region being executed is green even when it
+        // is also code outside the modules: the row can have only one color.
+        if ( attrs != nullptr && (ssize_t)n == m_pcRow )
+            attrs->color = theme_is_dark() ? 0x2A5C2A : 0xC0F0C0;
+        else if ( attrs != nullptr && settings().memmap_flag_code && is_code_outside_modules(r) )
+            attrs->color = theme_is_dark() ? 0x2A2A5C : 0xC8D2FF;   // muted red
     }
 
     ea_t idaapi MemoryMapChooser::get_ea(size_t n) const

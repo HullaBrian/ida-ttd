@@ -429,8 +429,13 @@ namespace idattd
         explicit MemoryMapChooser(TraceManager *mgr);
         ~MemoryMapChooser();
 
-        // The row the instruction pointer is in, or NO_SELECTION.
-        ssize_t pc_row() const { return m_pcRow; }
+        // Open the listing on the instruction pointer's row (get_count()
+        // finds it). IDA owns the object from here.
+        ssize_t open();
+
+        // The same for every instance: there is one listing, and this is how
+        // IDA knows the second chooser refresh_open passes is for it.
+        const void *get_obj_id(size_t *len) const override;
 
         // The rows' count, after rebuilding them if the playhead moved.
         size_t  idaapi get_count() const override;
