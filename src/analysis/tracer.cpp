@@ -26,6 +26,43 @@ namespace idattd
         return v;
     }
 
+    // Whether 't', the prototype the database has at 'ea', is IDA's own: the
+    // one its type libraries give for the function's name, which it applies
+    // when a function gets a name they know. is_userti() cannot tell: it is
+    // set for a type from the user or from a type library.
+    static bool is_library_prototype(ea_t ea, const tinfo_t &t)
+    {
+        qstring name;
+        if ( get_name(&name, ea) <= 0 )
+            return false;
+        if ( strncmp(name.c_str(), "__imp_", 6) == 0 )
+            name.remove(0, 6);
+        else if ( strncmp(name.c_str(), "j_", 2) == 0 )
+            name.remove(0, 2);
+        for ( int pass = 0; pass < 2; pass++ )
+        {
+            const type_t *type = nullptr;
+            const p_list *fields = nullptr;
+            // 2: found in a base library. 1 is the database's own library,
+            // where a declaration is the user's.
+            const int found = get_named_type(get_idati(), name.c_str(), NTF_SYMU, &type, &fields);
+            if ( found != 0 )
+            {
+                tinfo_t lib;
+                return found == 2 && lib.deserialize(get_idati(), &type, &fields) && t.equals_to(lib);
+            }
+            // The "_0" IDA adds to the second function of a name.
+            const ssize_t us = name.rfind('_');
+            if ( us <= 0 || (size_t)us + 1 >= name.length() )
+                break;
+            for ( size_t k = (size_t)us + 1; k < name.length(); k++ )
+                if ( !qisdigit((uchar)name[k]) )
+                    return false;
+            name.resize((size_t)us);
+        }
+        return false;
+    }
+
     TracedProto resolve_traced_proto(ModuleRegistry *mods, ea_t func_ea)
     {
         TracedProto p;
@@ -36,7 +73,10 @@ namespace idattd
         if ( has_type && t.is_funcptr() )
             t = t.get_pointed_object();
         has_type = has_type && t.is_func();
-        if ( !(has_type && is_userti(func_ea)) )
+        // The user's prototype wins; one IDA took from a type library does
+        // not, since the metadata also names the constants and reads the
+        // output parameters.
+        if ( !has_type || !is_userti(func_ea) || is_library_prototype(func_ea, t) )
             p.sig = api_signature(mods, func_ea);
         if ( p.sig == nullptr )
         {

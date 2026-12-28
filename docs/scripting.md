@@ -108,7 +108,7 @@ session or in the database, and answer at once the next time.
 | Call | Each entry | Notes |
 | --- | --- | --- |
 | `s.syscalls(limit)` | `pos`, `tid`, `number`, `name`, `result`, `args` (the first four) | |
-| `s.calls_to(target, limit)` | `func`, `name`, `pos`, `end`, `tid`, `args`, `ret` | `target` is an address or `"module!Glob*"`. Arguments follow a prototype you set in IDA (Y) first, then the Win32/phnt metadata where it has the function, then IDA's own or guessed type. Each argument, and `ret`, is text: `"PAGE_READWRITE"`, `"0x1524B8F8A0 -> 2"`, `"0x40"`. A constant can come as its bare number (`"0x4"`) where IDA gave the function a prototype itself, so test for both |
+| `s.calls_to(target, limit)` | `func`, `name`, `pos`, `end`, `tid`, `args`, `ret` | `target` is an address or `"module!Glob*"`. Arguments follow a prototype you set in IDA (Y) first, then the Win32/phnt metadata where it has the function, then IDA's own or guessed type. Each argument, and `ret`, is text: `"PAGE_READWRITE"`, `"0x1524B8F8A0 -> 2"`, `"0x40"`. A constant comes as its bare number (`"0x4"`) where the prototype used does not name it (one you set, or a function the metadata lacks), so test for both |
 | `s.accesses(lo, hi, kinds, limit)` | `pos`, `pc`, `addr`, `size`, `tid`, `kind` | every read (`"r"`), write (`"w"`) and execute (`"x"`) of `[lo, hi)`; `hi` defaults to `lo + 1`, `kinds` to `"rw"` |
 | `s.origin(what, size, at, through)` | `what`, `value`, `at`, `kind`, `by_pos`, `by_pc`, `insn`, `note`, `combined` | where a value came from, as of the current position or `at`; see below |
 | `s.origin_graph(what, size, at, max_nodes)` | `nodes` (as `origin`), `edges` (`from`, `to`, `input`), `truncated` | every chain at once; see below |
