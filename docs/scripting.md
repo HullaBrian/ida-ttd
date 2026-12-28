@@ -108,7 +108,7 @@ session or in the database, and answer at once the next time.
 | Call | Each entry | Notes |
 | --- | --- | --- |
 | `s.syscalls(limit)` | `pos`, `tid`, `number`, `name`, `result`, `args` (the first four) | |
-| `s.calls_to(target, limit)` | `func`, `name`, `pos`, `end`, `tid`, `args`, `ret` | `target` is an address or `"module!Glob*"`. Arguments follow a prototype you set in IDA (Y) first, then the Win32/phnt metadata where it has the function, then IDA's own or guessed type. Each argument, and `ret`, is text: `"PAGE_READWRITE"`, `"0x1524B8F8A0 -> 2"`, `"0x40"` |
+| `s.calls_to(target, limit)` | `func`, `name`, `pos`, `end`, `tid`, `args`, `ret` | `target` is an address or `"module!Glob*"`. Arguments follow a prototype you set in IDA (Y) first, then the Win32/phnt metadata where it has the function, then IDA's own or guessed type. Each argument, and `ret`, is text: `"PAGE_READWRITE"`, `"0x1524B8F8A0 -> 2"`, `"0x40"`. A constant can come as its bare number (`"0x4"`) where IDA gave the function a prototype itself, so test for both |
 | `s.accesses(lo, hi, kinds, limit)` | `pos`, `pc`, `addr`, `size`, `tid`, `kind` | every read (`"r"`), write (`"w"`) and execute (`"x"`) of `[lo, hi)`; `hi` defaults to `lo + 1`, `kinds` to `"rw"` |
 | `s.origin(what, size, at, through)` | `what`, `value`, `at`, `kind`, `by_pos`, `by_pc`, `insn`, `note`, `combined` | where a value came from, as of the current position or `at`; see below |
 | `s.origin_graph(what, size, at, max_nodes)` | `nodes` (as `origin`), `edges` (`from`, `to`, `input`), `truncated` | every chain at once; see below |
@@ -338,11 +338,14 @@ for h in s.handles():
         print(h["name"], h["opened"], h["closed"] or "still open")
 ```
 
-**Every call that made memory executable, with its caller's position:**
+**Every `VirtualProtect` call that made memory executable, and when:**
 
 ```python
-for c in s.calls_to("kernelbase!VirtualProtect*"):
-    if "EXECUTE" in str(c["args"][2]):
+def executable(protect):            # "PAGE_EXECUTE_READ", or a bare "0x20"
+    return "EXECUTE" in protect or (protect.startswith("0x") and int(protect, 16) & 0xF0 != 0)
+
+for c in s.calls_to("kernelbase!VirtualProtect"):
+    if executable(c["args"][2]):
         print(c["pos"], c["args"])
 ```
 
